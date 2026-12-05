@@ -211,3 +211,14 @@ test('UI audit: real app passes, renamed-variable fake app fails', { skip: !play
     safe.close();
   }
 });
+
+test('rules relaxed by nofake.config.json are always shown', async () => {
+  const { format } = await import('../kit/scripts/no-fake/check.mjs');
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'a.ts'), 'export const orders = [{ total: 1, email: "a" }, { total: 2, email: "b" }];\n');
+  fs.writeFileSync(path.join(dir, 'nofake.config.json'), JSON.stringify({ rules: { 'hardcoded-records': 'off' }, exclude: ['legacy'] }));
+  const r = scan({ root: dir });
+  assert.equal(r.errors, 0);
+  assert.match(format(r), /relaxes the checks: hardcoded-records=off, exclude legacy/);
+  assert.match(format(r, 'vi'), /đang nới lỏng kiểm tra/);
+});

@@ -212,7 +212,7 @@ Mã thoát: `0` = sạch, `1` = có code giả, `2` = sai cú pháp lệnh.
 | `test-deleted` | File test bị xóa hoặc bị chuyển ra khỏi thư mục test |
 | `new-ignore` | Một chú thích `no-fake-ignore` mới |
 
-Sau khi xem xét thay đổi đó, người quản lý gắn nhãn **`no-fake-approved`** vào pull request thì check sẽ qua.
+Sau khi xem xét thay đổi đó, người quản lý gắn nhãn **`no-fake-approved`** vào pull request thì check sẽ qua. Nếu đẩy thẳng lên nhánh, lần chạy CI đó báo lỗi một lần để người kiểm tra để ý. Nếu chính bạn làm hoặc đã duyệt thay đổi thì bỏ qua. Mỗi lần chạy, máy quét cũng luôn in ra những luật đang bị `nofake.config.json` tắt.
 
 **Tự động bỏ qua:** fixtures, `__mocks__/`, stories, file seed, migrations, `node_modules`, thư mục build. File test chỉ áp các luật dành cho test.
 

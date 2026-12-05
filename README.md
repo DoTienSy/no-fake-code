@@ -212,7 +212,7 @@ Exit code `0` = clean, `1` = fake code found, `2` = usage error.
 | `test-deleted` | A test file deleted, or moved out of the test folders |
 | `new-ignore` | A new `no-fake-ignore` comment |
 
-After reviewing such a change, a maintainer adds the label **`no-fake-approved`** to the pull request and the check passes.
+After reviewing such a change, a maintainer adds the label **`no-fake-approved`** to the pull request and the check passes. On a direct push to a branch, the run fails once so a human notices; if you made or approved the change, ignore it. The checker also prints, on every run, which rules `nofake.config.json` turns off.
 
 **Skipped automatically:** fixtures, `__mocks__/`, stories, seed files, migrations, `node_modules`, build output. Test files get only the test rules.
 

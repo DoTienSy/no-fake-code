@@ -25,11 +25,16 @@ jobs:
       - name: Kit files are unmodified
         run: npx --yes github:DoTienSy/no-fake-code#v1.1.0 verify
 
-      # Pull requests: changes that weaken the checks need a human.
-      # After reviewing them, a maintainer adds the label "no-fake-approved" to the pull request.
-      - name: Changes that weaken the checks (protected files, deleted tests, new ignores)
+      # Changes that weaken the checks need a human.
+      # Pull requests: after reviewing them, a maintainer adds the label "no-fake-approved".
+      - name: Changes that weaken the checks (pull request)
         if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'no-fake-approved')
         run: npx --yes github:DoTienSy/no-fake-code#v1.1.0 check --tamper origin/${{ github.base_ref }}
+
+      # Direct pushes: this run fails once so a human looks at the change. If you made or approved it, ignore it.
+      - name: Changes that weaken the checks (push)
+        if: github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000'
+        run: npx --yes github:DoTienSy/no-fake-code#v1.1.0 check --tamper ${{ github.event.before }}
 
       - name: Install dependencies
         if: hashFiles('package-lock.json') != ''

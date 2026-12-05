@@ -437,7 +437,8 @@ export function scan({ root = process.cwd(), mode = 'all' } = {}) {
     }
   }
 
-  return summarize({ root, mode }, findings, files.length);
+  const configOverrides = Object.entries(config.rules || {}).map(([rule, level]) => ({ rule, level }));
+  return summarize({ root, mode, configOverrides, configExcludes: userExcludes }, findings, files.length);
 }
 
 // Everything an agent could do to weaken the checks, since <base>:
@@ -532,6 +533,13 @@ export function format(result, lang = 'en') {
     if (f.snippet) out.push(`    ${f.snippet}`);
   }
   if (result.findings.length) out.push('');
+  // Never hide what the config switched off: a human should see it every time.
+  const off = (result.configOverrides || []).map((o) => `${o.rule}=${o.level}`);
+  if (off.length || (result.configExcludes || []).length) {
+    out.push(vi
+      ? `⚠ nofake.config.json đang nới lỏng kiểm tra: ${[...off, ...(result.configExcludes || []).map((e) => `bỏ qua ${e}`)].join(', ')}. Hãy chắc rằng chính bạn đã duyệt việc này.`
+      : `⚠ nofake.config.json relaxes the checks: ${[...off, ...(result.configExcludes || []).map((e) => `exclude ${e}`)].join(', ')}. Make sure a human approved this.`);
+  }
   if (result.errors === 0) {
     out.push(vi
       ? `✅ Không có code giả. (${result.warnings} cảnh báo, ${result.ignored} đã bỏ qua)`
