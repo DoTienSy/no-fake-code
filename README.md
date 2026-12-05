@@ -111,7 +111,19 @@ npx playwright install chromium
 node scripts/no-fake/audit-ui.mjs --url http://localhost:3000
 ```
 
-Then commit the new files, and on GitHub turn on **branch protection** for `main` with the `no-fake-code` check required.
+Then commit the new files and protect `main` on GitHub:
+
+### Protect `main` (2 minutes, once per repository)
+
+CI is the one layer that runs where the agent has no control — make it required:
+
+1. Push once so the workflow has run (the check is called **`no-fake`**).
+2. On GitHub: **Settings → Rules → Rulesets → New ruleset → New branch ruleset**.
+3. Name: `protect main` · Enforcement status: **Active** · Target branches: **Add target → Include default branch**.
+4. Tick **Restrict deletions**, **Block force pushes**, **Require a pull request before merging**, and **Require status checks to pass** → **Add checks** → type `no-fake` → select it. Add your build/test checks too.
+5. **Create**. Leave the bypass list empty: an agent usually pushes with *your* credentials, so a bypass for you is a bypass for it.
+
+From then on, work happens in pull requests, and nothing reaches `main` until `no-fake` is green. Changes to the checks need the `no-fake-approved` label (and, with `--owner`, your review).
 
 ### Options
 

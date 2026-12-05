@@ -111,7 +111,19 @@ npx playwright install chromium
 node scripts/no-fake/audit-ui.mjs --url http://localhost:3000 --lang vi
 ```
 
-Sau đó commit các file mới. Trên GitHub, bật **branch protection** cho nhánh `main` và đặt check `no-fake-code` là bắt buộc.
+Sau đó commit các file mới và bảo vệ nhánh `main` trên GitHub:
+
+### Bảo vệ nhánh `main` (2 phút, làm một lần cho mỗi repo)
+
+CI là lớp duy nhất chạy ở nơi AI không kiểm soát được, nên hãy đặt nó là bắt buộc:
+
+1. Push một lần để workflow chạy (check có tên **`no-fake`**).
+2. Trên GitHub: **Settings → Rules → Rulesets → New ruleset → New branch ruleset**.
+3. Name: `protect main` · Enforcement status: **Active** · Target branches: **Add target → Include default branch**.
+4. Tích **Restrict deletions**, **Block force pushes**, **Require a pull request before merging**, và **Require status checks to pass** → **Add checks** → gõ `no-fake` → chọn nó. Thêm cả các check build/test của bạn.
+5. Bấm **Create**. Để trống danh sách bypass: AI thường push bằng *chính tài khoản của bạn*, nên cho bạn bypass cũng là cho AI bypass.
+
+Từ đó mọi thay đổi đi qua pull request, và không gì vào được `main` khi `no-fake` chưa xanh. Thay đổi bộ kiểm tra cần nhãn `no-fake-approved` (và cần bạn duyệt nếu dùng `--owner`).
 
 ### Tùy chọn
 

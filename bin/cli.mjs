@@ -459,7 +459,7 @@ Next steps:
      Behind a login: set NOFAKE_LOGIN_USER / NOFAKE_LOGIN_PASSWORD (a test account) and add --login /login
   5. Antigravity: trust this folder so .agents/hooks.json runs, and allow the "no-fake-code: watch"
      task when the editor asks (fake code then shows up in the Problems panel as it is written)
-  6. Commit the new files, and protect your main branch so the no-fake-code CI check must pass
+  6. Commit the new files, and protect main so the "no-fake" check must pass (README: Protect main)
 `);
 }
 
