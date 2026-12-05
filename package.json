@@ -1,6 +1,6 @@
 {
   "name": "no-fake-code",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Stop AI coding agents (Antigravity, Claude Code, Cursor, Codex) from writing fake buttons, mock data and placeholder code. Rules + skill + workflow + checker + git hook + CI.",
   "type": "module",
   "bin": {
@@ -11,7 +11,7 @@
     "kit"
   ],
   "scripts": {
-    "test": "node --test test/check.test.mjs test/init.test.mjs"
+    "test": "node --test test/check.test.mjs test/init.test.mjs test/layers.test.mjs"
   },
   "engines": {
     "node": ">=18"

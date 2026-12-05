@@ -48,6 +48,8 @@ Run and read the output of:
 2. Tests — including at least one that proves **persistence**: create → reload/re-fetch → still there. See `references/e2e-persistence.md`.
 3. `node scripts/no-fake/check.mjs` — must report no errors.
 4. **Use the app yourself.** Start it, click every new button, submit every new form, then confirm in the real data store that the data changed. Use a browser tool if you have one.
+5. **UI audit** (if Playwright is installed): `node scripts/no-fake/audit-ui.mjs --url <app url>`. It clicks every action button and submits every form, and fails if nothing reaches a server or the data is gone after a reload. Renaming variables cannot fool it.
+6. **Independent review.** You must not grade your own work. Claude Code: run the `fake-hunter` subagent on your changes. Antigravity: ask the user to run `/fake-hunt` in a new conversation. Fix every finding. Checklist: `references/fake-hunter.md`.
 
 If any step fails, fix the code — not the check.
 
@@ -64,8 +66,16 @@ Use `references/done-report.md`. Say what you verified and how, and list plainly
 | "Let me make the UI look complete first" | Build one working vertical slice |
 | "The check flags this, I'll rename the variable" | Replace the fake data with real data |
 | "I'll add `no-fake-ignore` to get past it" | Only with the user's explicit approval |
+| "I'll move the data to a constants file / JSON" | That is still fake data — load it from the real source |
+| "I'll keep it in state / localStorage for now" | Business data goes to the real data store |
+| "The test is flaky, I'll skip it" | Fix the code or the test; never skip it |
+| "I'll just use `--no-verify` this once" | Never. The hook is there for exactly this moment |
 | "It should work" | Run it and look |
 
 ## Allowed
 
-Mocks and fixtures inside test files, seed scripts, storybook stories, and documentation examples. The checker already skips test, fixture, seed and story files.
+Mocks and fixtures inside test files, seed scripts, storybook stories, and documentation examples. App code must not import them.
+
+## Cheating is detected
+
+Protected files (`scripts/no-fake/`, `nofake.config.json`, git hooks, the CI workflow, these skills) are watched: in Claude Code edits to them are blocked, and in CI every change to them, every deleted test and every new `no-fake-ignore` is reported to the user for approval.

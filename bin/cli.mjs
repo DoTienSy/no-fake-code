@@ -12,12 +12,21 @@ const KIT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'kit')
 const START = '<!-- no-fake-code:start -->';
 const END = '<!-- no-fake-code:end -->';
 const HOOK_MARK = 'claude-stop-hook.mjs';
+const GUARD_MARK = 'claude-guard-hook.mjs';
+const PIN = /github:DoTienSy\/no-fake-code#v\d+\.\d+\.\d+/g;
+const OWNED_SCRIPTS = ['check.mjs', 'audit-ui.mjs', 'claude-stop-hook.mjs', 'claude-guard-hook.mjs', 'setup-hooks.mjs'];
+const CODEOWNERS_PATHS = [
+  '/scripts/no-fake/', '/nofake.config.json', '/.githooks/', '/.github/workflows/no-fake.yml',
+  '/.github/CODEOWNERS', '/.claude/settings.json', '/.claude/agents/fake-hunter.md',
+  '/.claude/skills/no-fake-code/', '/.agents/skills/no-fake-code/', '/AGENTS.md', '/CLAUDE.md',
+];
 
 const HELP = `no-fake-code ${VERSION} — stop AI coding agents from writing fake buttons, mock data and placeholder code.
 
 Usage:
   npx github:DoTienSy/no-fake-code init [dir] [options]   install the kit into a project
   npx github:DoTienSy/no-fake-code check [dir] [options]  scan a project for fake code
+  npx github:DoTienSy/no-fake-code verify [dir]           check the installed kit files were not modified
 
 init options:
   --dry-run          show what would change, write nothing
@@ -26,9 +35,13 @@ init options:
   --no-claude        skip CLAUDE.md, .claude/skills and the Claude Code Stop hook
   --no-git-hook      skip the pre-commit hook
   --no-ci            skip the GitHub Actions workflow
+  --owner @name      add a CODEOWNERS section so changes to the checks need @name's review
 
 check options:
-  --changed | --staged | --json | --lang vi   (see: check --help)
+  --changed | --staged | --tamper <ref> | --json | --lang vi   (see: check --help)
+
+UI audit (needs Playwright), after init:
+  node scripts/no-fake/audit-ui.mjs --url http://localhost:3000
 `;
 
 function read(file) {
@@ -111,7 +124,7 @@ export function init(target, opts = {}) {
   upsertBlock('AGENTS.md', read(path.join(KIT, 'AGENTS.block.md')));
 
   // 2. Checker scripts.
-  for (const name of ['check.mjs', 'claude-stop-hook.mjs', 'setup-hooks.mjs']) {
+  for (const name of OWNED_SCRIPTS) {
     syncOwned(`scripts/no-fake/${name}`, read(path.join(KIT, 'scripts/no-fake', name)), 0o755);
   }
 
@@ -119,6 +132,7 @@ export function init(target, opts = {}) {
   if (!opts.noAntigravity) {
     copyDir(path.join(KIT, 'skill'), '.agents/skills/no-fake-code', syncOwned);
     createOnce('.agents/workflows/build-real.md', read(path.join(KIT, '.agents/workflows/build-real.md')));
+    createOnce('.agents/workflows/fake-hunt.md', read(path.join(KIT, '.agents/workflows/fake-hunt.md')));
   }
 
   // 4. Claude Code: CLAUDE.md import, skill, Stop hook.
@@ -130,7 +144,8 @@ export function init(target, opts = {}) {
       upsertBlock('CLAUDE.md', `${START}\n@AGENTS.md\n${END}`);
     }
     copyDir(path.join(KIT, 'skill'), '.claude/skills/no-fake-code', syncOwned);
-    addClaudeStopHook(root, opts, note, write);
+    syncOwned('.claude/agents/fake-hunter.md', read(path.join(KIT, 'claude-agents/fake-hunter.md')));
+    addClaudeHooks(root, opts, note, write);
   }
 
   // 5. Git pre-commit hook.
@@ -141,17 +156,37 @@ export function init(target, opts = {}) {
 
   // 6. CI.
   if (!opts.noCi) {
-    createOnce('.github/workflows/no-fake.yml', read(path.join(KIT, '.github/workflows/no-fake.yml')));
+    const ci = '.github/workflows/no-fake.yml';
+    createOnce(ci, read(path.join(KIT, ci)));
+    // Keep the pinned checker version in step with the kit, even in a customised workflow.
+    const abs = path.join(root, ci);
+    if (fs.existsSync(abs)) {
+      const text = read(abs);
+      const pinned = text.replace(PIN, `github:DoTienSy/no-fake-code#v${VERSION}`);
+      if (pinned !== text) {
+        write(ci, pinned);
+        note('updated', ci, `checker pinned to v${VERSION}`);
+      }
+    }
   }
 
-  // 7. package.json scripts and .gitignore.
+  // 7. CODEOWNERS: changes to the checks need a human reviewer.
+  if (opts.owner) {
+    const owner = opts.owner.startsWith('@') ? opts.owner : `@${opts.owner}`;
+    const block = `# ${START.slice(5, -4)}\n` +
+      '# Changes to the checks that keep this project free of fake code need a human review.\n' +
+      CODEOWNERS_PATHS.map((p) => `${p} ${owner}`).join('\n') + `\n# ${END.slice(5, -4)}`;
+    upsertCodeowners(root, block, note, write);
+  }
+
+  // 8. package.json scripts and .gitignore.
   addPackageScripts(root, opts, note, write);
   ensureGitignore(root, note, write);
 
   return { root, log };
 }
 
-function addClaudeStopHook(root, opts, note, write) {
+function addClaudeHooks(root, opts, note, write) {
   const rel = '.claude/settings.json';
   const abs = path.join(root, rel);
   let settings = {};
@@ -159,23 +194,79 @@ function addClaudeStopHook(root, opts, note, write) {
     try {
       settings = JSON.parse(read(abs));
     } catch {
-      return note('skipped', rel, 'not valid JSON — add the Stop hook by hand (see README)');
+      return note('skipped', rel, 'not valid JSON — add the hooks by hand (see README)');
     }
   }
   settings.hooks ??= {};
+  const added = [];
   settings.hooks.Stop ??= [];
-  const present = JSON.stringify(settings.hooks.Stop).includes(HOOK_MARK);
-  if (present) return note('unchanged', rel);
-  settings.hooks.Stop.push({
-    hooks: [{
-      type: 'command',
-      command: `node "$CLAUDE_PROJECT_DIR/scripts/no-fake/${HOOK_MARK}"`,
-      timeout: 60,
-    }],
-  });
+  if (!JSON.stringify(settings.hooks.Stop).includes(HOOK_MARK)) {
+    settings.hooks.Stop.push({
+      hooks: [{ type: 'command', command: `node "$CLAUDE_PROJECT_DIR/scripts/no-fake/${HOOK_MARK}"`, timeout: 60 }],
+    });
+    added.push('Stop');
+  }
+  settings.hooks.PreToolUse ??= [];
+  if (!JSON.stringify(settings.hooks.PreToolUse).includes(GUARD_MARK)) {
+    settings.hooks.PreToolUse.push({
+      matcher: 'Edit|Write|MultiEdit|NotebookEdit|Bash',
+      hooks: [{ type: 'command', command: `node "$CLAUDE_PROJECT_DIR/scripts/no-fake/${GUARD_MARK}"`, timeout: 30 }],
+    });
+    added.push('PreToolUse guard');
+  }
+  if (!added.length) return note('unchanged', rel);
   const existed = fs.existsSync(abs);
   write(rel, JSON.stringify(settings, null, 2) + '\n');
-  note(existed ? 'updated' : 'created', rel, 'Stop hook added');
+  note(existed ? 'updated' : 'created', rel, `hooks added: ${added.join(', ')}`);
+}
+
+function upsertCodeowners(root, block, note, write) {
+  const rel = '.github/CODEOWNERS';
+  const abs = path.join(root, rel);
+  const startMark = block.split('\n')[0];
+  const endMark = block.split('\n').at(-1);
+  if (!fs.existsSync(abs)) {
+    write(rel, block + '\n');
+    return note('created', rel);
+  }
+  const text = read(abs);
+  const s = text.indexOf(startMark);
+  const e = text.indexOf(endMark);
+  const next = s !== -1 && e > s
+    ? text.slice(0, s) + block + text.slice(e + endMark.length)
+    : text.replace(/\s*$/, '') + '\n\n' + block + '\n';
+  if (next === text) return note('unchanged', rel);
+  write(rel, next);
+  note('updated', rel, 'no-fake-code owners section');
+}
+
+// Compares the installed kit files with this version of the kit.
+export function verify(target) {
+  const root = path.resolve(target || '.');
+  const norm = (t) => t.replace(/\r\n/g, '\n');
+  const problems = [];
+  let checked = 0;
+  const compare = (rel, src) => {
+    const abs = path.join(root, rel);
+    if (!fs.existsSync(abs)) return problems.push({ file: rel, problem: 'missing' });
+    checked++;
+    if (norm(read(abs)) !== norm(read(src))) problems.push({ file: rel, problem: 'modified' });
+  };
+  for (const name of OWNED_SCRIPTS) compare(`scripts/no-fake/${name}`, path.join(KIT, 'scripts/no-fake', name));
+  const walkSkill = (dir, relBase) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const src = path.join(dir, entry.name);
+      if (entry.isDirectory()) walkSkill(src, `${relBase}/${entry.name}`);
+      else compare(`${relBase}/${entry.name}`, src);
+    }
+  };
+  for (const base of ['.agents/skills/no-fake-code', '.claude/skills/no-fake-code']) {
+    if (fs.existsSync(path.join(root, base))) walkSkill(path.join(KIT, 'skill'), base);
+  }
+  if (fs.existsSync(path.join(root, '.claude/agents/fake-hunter.md'))) {
+    compare('.claude/agents/fake-hunter.md', path.join(KIT, 'claude-agents/fake-hunter.md'));
+  }
+  return { root, version: VERSION, checked, problems };
 }
 
 function setHooksPath(root, opts, note) {
@@ -215,6 +306,10 @@ function addPackageScripts(root, opts, note, write) {
     pkg.scripts['check:fake'] = 'node scripts/no-fake/check.mjs';
     added.push('check:fake');
   }
+  if (!pkg.scripts['audit:ui']) {
+    pkg.scripts['audit:ui'] = 'node scripts/no-fake/audit-ui.mjs';
+    added.push('audit:ui');
+  }
   if (!opts.noGitHook) {
     const setup = 'node scripts/no-fake/setup-hooks.mjs';
     if (!pkg.scripts.prepare) {
@@ -253,21 +348,27 @@ function printReport({ root, log }, dryRun) {
 Next steps:
   1. See what is fake today:      node scripts/no-fake/check.mjs
   2. Give your agent real infrastructure (e.g. the Supabase MCP server) and put real keys in .env
-  3. Antigravity: type  /build-real <what you want>   ·  Claude Code: just ask — the skill and Stop hook apply
-  4. Commit the new files so your whole team (and CI) uses them
+  3. Antigravity: type  /build-real <what you want>, then /fake-hunt in a new conversation
+     Claude Code: just ask — the skill, hooks and fake-hunter reviewer apply
+  4. Test the running app like a user:  npm i -D playwright && npx playwright install chromium
+                                        node scripts/no-fake/audit-ui.mjs --url http://localhost:3000
+  5. Commit the new files, and protect your main branch so the no-fake-code CI check must pass
 `);
 }
 
 function parseInitArgs(args) {
   const opts = {};
   let dir;
-  for (const a of args) {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
     if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--force') opts.force = true;
     else if (a === '--no-antigravity') opts.noAntigravity = true;
     else if (a === '--no-claude') opts.noClaude = true;
     else if (a === '--no-git-hook') opts.noGitHook = true;
     else if (a === '--no-ci') opts.noCi = true;
+    else if (a === '--owner') opts.owner = args[++i];
+    else if (a.startsWith('--owner=')) opts.owner = a.slice(8);
     else if (a.startsWith('-')) throw new Error(`Unknown option: ${a}`);
     else dir = a;
   }
@@ -285,6 +386,17 @@ export function main(argv) {
     return 0;
   }
   if (cmd === 'check') return runCheck(rest);
+  if (cmd === 'verify') {
+    const r = verify(rest.find((a) => !a.startsWith('-')));
+    if (rest.includes('--json')) console.log(JSON.stringify(r, null, 2));
+    else {
+      for (const p of r.problems) console.log(`✖ ${p.file}  ${p.problem}`);
+      console.log(r.problems.length
+        ? `❌ ${r.problems.length} no-fake-code files differ from v${r.version}. Restore them with: npx github:DoTienSy/no-fake-code#v${r.version} init`
+        : `✅ ${r.checked} no-fake-code files match v${r.version}.`);
+    }
+    return r.problems.length ? 1 : 0;
+  }
   if (cmd === 'init') {
     try {
       const { dir, opts } = parseInitArgs(rest);

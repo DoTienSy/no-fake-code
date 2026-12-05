@@ -1,6 +1,6 @@
 # no-fake-code
 
-**Chặn AI viết nút bấm giả, dữ liệu giả và code giữ chỗ.**
+**Chặn AI viết nút bấm giả, dữ liệu giả, code giữ chỗ — và chặn cả việc AI lách luật để qua mặt kiểm tra.**
 
 [![CI](https://github.com/DoTienSy/no-fake-code/actions/workflows/ci.yml/badge.svg)](https://github.com/DoTienSy/no-fake-code/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -12,13 +12,13 @@
 Bạn nhờ AI làm app. Nó đưa ra một màn hình rất đẹp. Rồi bạn bấm thử:
 
 ```tsx
-const mockProducts = [{ id: 1, name: 'Lorem ipsum', price: 100 }];   // không phải database của bạn
-<button onClick={() => {}}>Xóa</button>                               // bấm không có gì xảy ra
-<button onClick={() => alert('Đặt hàng thành công!')}>Thanh toán</button>  // chẳng có đơn nào
-// TODO: kết nối API thật                                              // không bao giờ làm
+const items = [{ name: 'Áo thun', price: 150000 }, { name: 'Quần jean', price: 350000 }]; // không phải database
+<button onClick={() => {}}>Xóa</button>                                               // bấm không có gì xảy ra
+<button onClick={() => alert('Đặt hàng thành công!')}>Thanh toán</button>             // chẳng có đơn nào
+const onSubmit = (p) => setItems([...items, p]);                                      // tải lại trang là mất
 ```
 
-**no-fake-code** là bộ công cụ cài bằng **một lệnh**. Nó buộc AI làm đồ thật, và **chặn lại** khi AI vẫn cố làm đồ giả.
+**no-fake-code** là bộ công cụ cài bằng **một lệnh**. Nó buộc AI làm đồ thật, bắt đồ giả **dù được đặt tên gì**, và không cho AI tắt bộ kiểm tra.
 
 ```bash
 npx github:DoTienSy/no-fake-code init
@@ -26,34 +26,63 @@ npx github:DoTienSy/no-fake-code init
 
 ---
 
-## Vì sao AI làm đồ giả, và bộ này sửa thế nào
+## Bảy lớp phòng thủ, vì một lớp không bao giờ đủ
 
-| Nguyên nhân | Bộ này làm gì |
+Chỉ quét chữ thì rất dễ lách: AI đổi tên `mockData` thành `items` là máy quét không thấy nữa. Vì vậy bộ này xếp chồng nhiều lớp độc lập. Lớp này bỏ sót thì lớp khác bắt.
+
+| # | Lớp | Cách hoạt động | Bắt được |
+|---|---|---|---|
+| 1 | **Rules** (`AGENTS.md`) | Luật luôn bật: cấm đồ giả, thiếu gì thì *dừng lại và hỏi* | Phần lớn đồ giả, ngay trước khi được viết ra |
+| 2 | **Skill + workflow** | Quy trình từng bước: tiêu chí nghiệm thu → lát cắt dọc → kiểm chứng → báo cáo trung thực | Việc mơ hồ chỉ "trông như xong" |
+| 3 | **Máy quét tĩnh** | Quét code theo tên **và theo hình dạng**: một danh sách bản ghi có giá, email là dữ liệu giả dù đặt tên gì | Dữ liệu giả, dữ liệu đổi tên, nút giả, API giả, fallback giả trong `catch`, faker/msw, test gian lận, key bí mật |
+| 4 | **Kiểm tra trên trình duyệt** | Dùng app đang chạy như người thật: gửi mọi form, bấm mọi nút hành động, tải lại trang | Mọi thứ không gửi lên server hoặc mất sau khi tải lại — **tên biến không còn quan trọng** |
+| 5 | **Chống gian lận** | Hook Claude Code chặn việc sửa bộ kiểm tra. CI chạy bản kiểm tra *gốc* tải từ GitHub, xác minh file của bộ kit, và báo cáo việc sửa file được bảo vệ, xóa test, thêm ignore | AI tắt, sửa hoặc bỏ qua bộ kiểm tra |
+| 6 | **AI review độc lập** | Một AI khác chuyên "săn đồ giả" (`fake-hunter` / `/fake-hunt`) lần theo luồng dữ liệu. AI làm ra code không tự chấm điểm mình | Đồ giả tinh vi mà không mẫu chữ nào bắt được |
+| 7 | **Con người** | CODEOWNERS cho bộ kiểm tra + bảo vệ nhánh main | Quyết định cuối cùng cho mọi ngoại lệ |
+
+### Mỗi mẹo lách bị lớp nào chặn
+
+| AI thử làm gì | Bị bắt bởi |
 |---|---|
-| AI không có backend/key thật nên tự bịa dữ liệu | Rules bắt AI **dừng lại và hỏi** thay vì làm giả |
-| Yêu cầu mơ hồ nên AI chỉ lo cho *trông đẹp* | Skill/workflow bắt viết tiêu chí nghiệm thu và làm **lát cắt dọc** (dữ liệu → API → giao diện → test) |
-| Không ai kiểm tra nên "xong" chỉ là lời nói | Script kiểm tra + git hook + CI + hook của Claude Code **tự động chặn** |
+| `const mockProducts = [...]` | Máy quét `mock-data` |
+| Đổi tên: `const items = [{ price: 150000, … }, …]` | Máy quét `hardcoded-records` (theo hình dạng) · kiểm tra trình duyệt |
+| Chỉ giữ dữ liệu mới trong state của giao diện | Kiểm tra trình duyệt `fake-save`: giá trị hiện ra, không gửi gì, tải lại thì mất |
+| Chuyển dữ liệu sang `fixtures/products.ts` rồi import | Máy quét `mock-import` |
+| Tạo dữ liệu bằng faker / giả API bằng msw | Máy quét `mock-library` |
+| `catch { return [{ total: 990000 }] }` | Máy quét `catch-fake-fallback` |
+| API route `return Response.json([{…}])` | Máy quét `static-api-route` |
+| `alert('Đã lưu!')` mà không lưu gì | Máy quét `log-only-handler` · kiểm tra trình duyệt `fake-success-alert` |
+| Nút chỉ gán một biến rồi thôi | Kiểm tra trình duyệt `dead-button` |
+| `test.skip(...)`, `expect(true).toBe(true)` | Máy quét `test-disabled`, `test-cant-fail` |
+| Giả lập mạng trong test "lưu dữ liệu" | Máy quét `e2e-network-mocked` |
+| Sửa/xóa `scripts/no-fake/`, tắt luật trong `nofake.config.json` | Hook chặn của Claude (chặn ngay) · CI `verify` + `--tamper` · CI vẫn dùng bản kiểm tra gốc |
+| `git commit --no-verify` / đổi `core.hooksPath` | Hook chặn của Claude · CI vẫn chạy |
+| Thêm `// no-fake-ignore` | Hook chặn của Claude · CI `--tamper` → `new-ignore` |
+| Xóa test đang báo lỗi | CI `--tamper` → `test-deleted` |
+| Một mẹo tinh vi chưa ai nghĩ tới | AI review `fake-hunter` · kiểm tra trình duyệt · bạn |
 
-Chỉ dặn dò thì không đủ, vì AI đôi khi phớt lờ lời dặn. Vì vậy bộ này kết hợp **hướng dẫn** (rules, skill, workflow) với **cưỡng chế** (script làm commit thất bại, làm CI thất bại, hoặc không cho AI báo "xong").
+Không công cụ nào làm cho việc gian lận trở nên *không thể*. Nhưng với các lớp này, mọi mẹo lách đã biết đều bị ít nhất một lớp bắt được, và đó là lớp mà AI không tự tắt được.
 
 ## Bộ này cài những gì
 
-| File | Là gì | Ai dùng |
+| File | Lớp | Ai dùng |
 |---|---|---|
-| `AGENTS.md` (một mục có đánh dấu) | **Rules** — luật luôn bật | Antigravity, Codex, Cursor, Copilot, Claude Code (qua `CLAUDE.md`) |
-| `.agents/skills/no-fake-code/` | **Skill** — quy trình từng bước, tự nạp khi cần | Antigravity |
-| `.claude/skills/no-fake-code/` | Cùng **skill** đó | Claude Code |
-| `.agents/workflows/build-real.md` | **Workflow** — lệnh `/build-real` | Antigravity |
-| `scripts/no-fake/check.mjs` | **Script kiểm tra** — không cần thư viện, tìm code giả | mọi người |
-| `.githooks/pre-commit` | **Git hook** — chặn commit có code giả | git |
-| `.github/workflows/no-fake.yml` | **CI** — chạy kiểm tra, build, test mỗi lần push | GitHub |
-| `.claude/settings.json` (Stop hook) | **Hook của agent** — Claude Code không thể báo xong khi còn code giả | Claude Code |
-| `package.json` → `check:fake`, `prepare` | Lệnh npm (`prepare` tự bật git hook cho cả team) | npm |
+| `AGENTS.md` (một mục có đánh dấu) | Rules | Antigravity, Codex, Cursor, Copilot, Claude Code (qua `CLAUDE.md`) |
+| `.agents/skills/no-fake-code/` · `.claude/skills/no-fake-code/` | Skill | Antigravity · Claude Code |
+| `.agents/workflows/build-real.md` · `fake-hunt.md` | Lệnh `/build-real`, `/fake-hunt` | Antigravity |
+| `.claude/agents/fake-hunter.md` | AI review độc lập | Claude Code |
+| `scripts/no-fake/check.mjs` | Máy quét tĩnh (không cần thư viện) | mọi người |
+| `scripts/no-fake/audit-ui.mjs` | Kiểm tra trên trình duyệt (cần Playwright) | mọi người |
+| `scripts/no-fake/claude-guard-hook.mjs` · `claude-stop-hook.mjs` | Hook chống gian lận + hook "chưa được báo xong" | Claude Code |
+| `.githooks/pre-commit` | Chặn commit có code giả | git |
+| `.github/workflows/no-fake.yml` | Bản kiểm tra gốc, xác minh bộ kit, báo cáo gian lận, build, test | GitHub Actions |
+| `.github/CODEOWNERS` (khi dùng `--owner`) | Sửa bộ kiểm tra phải có người duyệt | GitHub |
+| `package.json` → `check:fake`, `audit:ui`, `prepare` | Lệnh npm (`prepare` tự bật git hook cho cả team) | npm |
 | `.gitignore` → `.env` | Giữ key bí mật ngoài git | git |
 
-Trình cài đặt **không ghi đè file của bạn**: nó chỉ thêm một mục có đánh dấu vào `AGENTS.md`/`CLAUDE.md`, gộp file JSON, và bỏ qua những file bạn đã sửa (muốn thay thì dùng `--force`). Chạy lại lệnh `init` là nâng cấp.
+Trình cài đặt **không ghi đè file của bạn**: nó chỉ thêm các mục có đánh dấu, gộp file JSON, và bỏ qua file bạn đã sửa (muốn thay thì dùng `--force`). Chạy lại `init` là nâng cấp.
 
-> Bộ này là tool, skill hay MCP? Nó là một **bộ kit** gồm đủ các lớp cần thiết: rules + skill + workflow + script kiểm tra. Bộ này không kèm MCP server. Thay vào đó nó **hướng dẫn AI dùng** các MCP server cung cấp hạ tầng thật (xem bên dưới).
+> Bộ này là tool, skill hay MCP? Nó là một **bộ kit** gồm tất cả các lớp trên. Bộ này không kèm MCP server. Thay vào đó nó hướng dẫn AI dùng các MCP server cung cấp hạ tầng thật (xem bên dưới).
 
 ## Bắt đầu nhanh
 
@@ -61,7 +90,7 @@ Cần có: Node.js 18+ và git.
 
 ```bash
 cd du-an-cua-ban
-npx github:DoTienSy/no-fake-code init
+npx github:DoTienSy/no-fake-code init --owner @ten-github-cua-ban
 ```
 
 Xem dự án hiện có những gì là đồ giả:
@@ -70,35 +99,46 @@ Xem dự án hiện có những gì là đồ giả:
 node scripts/no-fake/check.mjs --lang vi
 ```
 
-Sau đó commit các file mới để cả team và CI cùng dùng.
+Kiểm tra app đang chạy như một người dùng thật. Lớp này mở trình duyệt thật, nên hãy cho app dùng **database thử nghiệm**, đừng dùng database chính:
+
+```bash
+npm i -D playwright
+npx playwright install chromium
+node scripts/no-fake/audit-ui.mjs --url http://localhost:3000 --lang vi
+```
+
+Sau đó commit các file mới. Trên GitHub, bật **branch protection** cho nhánh `main` và đặt check `no-fake-code` là bắt buộc.
 
 ### Tùy chọn
 
 ```bash
 npx github:DoTienSy/no-fake-code init --dry-run          # xem trước, không ghi gì
+npx github:DoTienSy/no-fake-code init --owner @alice     # sửa bộ kiểm tra phải được @alice duyệt
 npx github:DoTienSy/no-fake-code init --no-claude        # bỏ phần Claude Code
 npx github:DoTienSy/no-fake-code init --no-antigravity   # bỏ thư mục .agents/
 npx github:DoTienSy/no-fake-code init --no-git-hook --no-ci
 npx github:DoTienSy/no-fake-code init --force            # ghi đè file đã sửa
+npx github:DoTienSy/no-fake-code verify                  # file của bộ kit có bị sửa không?
 ```
 
 ## Dùng với AI của bạn
 
 ### Google Antigravity
 
-- Rules trong `AGENTS.md` tự áp dụng.
+- Rules trong `AGENTS.md` tự áp dụng. Skill `no-fake-code` tự kích hoạt khi bạn giao việc xây tính năng.
 - Gõ **`/build-real`** rồi viết yêu cầu, ví dụ: `/build-real thêm form tạo sản phẩm, lưu vào bảng products`.
-- Skill `no-fake-code` tự kích hoạt khi bạn giao việc xây tính năng.
+- Sau đó mở **một cuộc trò chuyện mới** (nên chọn model khác) và gõ **`/fake-hunt`** để có một lượt review độc lập.
 
 ### Claude Code
 
-- `CLAUDE.md` nhập `AGENTS.md` nên rules luôn áp dụng.
-- Skill tự kích hoạt, hoặc gõ `/no-fake-code`.
-- Khi Claude báo xong, **Stop hook** quét các file vừa sửa. Nếu thấy code giả, Claude bị gửi lại để sửa. Hook chỉ chặn một lần mỗi lượt nên không bao giờ lặp vô hạn.
+- `CLAUDE.md` nhập `AGENTS.md`. Skill tự kích hoạt (hoặc gõ `/no-fake-code`).
+- **Hook chặn:** việc sửa bộ kiểm tra, thêm `no-fake-ignore`, dùng `--no-verify` và các mẹo tương tự đều bị chặn ngay khi AI định làm. Muốn tạm mở khóa cho một phiên thì *chính bạn* khởi động Claude Code với `NOFAKE_UNLOCK=1`.
+- **Stop hook:** khi Claude báo xong, các file vừa sửa được quét. Nếu còn code giả, Claude bị gửi lại để sửa. Hook chỉ chặn một lần mỗi lượt nên không bao giờ lặp vô hạn.
+- **fake-hunter:** Claude chạy AI review độc lập này trước khi báo xong. Bạn cũng có thể tự yêu cầu: *"dùng agent fake-hunter để review thay đổi của tôi"*.
 
 ### Cursor, Codex, GitHub Copilot và các AI khác
 
-Các công cụ này đọc `AGENTS.md`. Git hook và CI bảo vệ bạn bất kể AI nào viết code.
+Các công cụ này đọc `AGENTS.md`. Git hook, CI và kiểm tra trình duyệt bảo vệ bạn bất kể AI nào viết code.
 
 ## Cho AI hạ tầng thật
 
@@ -106,7 +146,7 @@ Các công cụ này đọc `AGENTS.md`. Git hook và CI bảo vệ bạn bất 
 
 1. Thêm một MCP server database, ví dụ **Supabase** hoặc **Firebase**, từ MCP Store hoặc phần cài đặt của AI. Khi đó AI tự tạo bảng, chạy migration và đọc/ghi dữ liệu thật.
 2. Đặt key thật vào `.env` (đã bị git bỏ qua). Ghi *tên* các biến vào `.env.example`.
-3. Cần thêm dịch vụ nào (thanh toán, email…) thì thêm MCP server hoặc SDK của dịch vụ đó, dùng key thật.
+3. Thêm các dịch vụ khác (thanh toán, email…) theo cách tương tự, dùng key thật.
 
 ## Cách ra lệnh đúng
 
@@ -114,48 +154,76 @@ Các công cụ này đọc `AGENTS.md`. Git hook và CI bảo vệ bạn bất 
 |---|---|
 | "Làm app bán hàng" | "Thêm form **tạo sản phẩm**: tên, giá, ảnh. Lưu vào bảng `products` trên Supabase. Danh sách tự cập nhật sau khi lưu. **Nghiệm thu:** thêm 1 sản phẩm, tải lại trang, vẫn còn." |
 | Giao cả app trong một lệnh | Mỗi lần một tính năng, kiểm tra xong mới làm tiếp |
-| Tin câu "Xong rồi!" | Yêu cầu **báo cáo hoàn thành**: đã kiểm chứng gì, bằng chứng, phần nào *chưa* xong |
+| Tin câu "Xong rồi!" | Yêu cầu **báo cáo hoàn thành** và chạy `/fake-hunt` |
 
-## Script kiểm tra
+## Tra cứu
+
+### Máy quét tĩnh
 
 ```bash
-node scripts/no-fake/check.mjs             # quét cả dự án
-node scripts/no-fake/check.mjs --changed   # chỉ file đã sửa + file mới
-node scripts/no-fake/check.mjs --staged    # file đã stage (git hook dùng cái này)
-node scripts/no-fake/check.mjs --json      # cho công cụ khác đọc
-node scripts/no-fake/check.mjs --lang vi   # thông báo tiếng Việt (hoặc đặt NOFAKE_LANG=vi)
+node scripts/no-fake/check.mjs                      # quét cả dự án
+node scripts/no-fake/check.mjs --changed            # chỉ file đã sửa + file mới
+node scripts/no-fake/check.mjs --staged             # file đã stage (git hook dùng cái này)
+node scripts/no-fake/check.mjs --tamper origin/main # những gì làm yếu bộ kiểm tra kể từ origin/main
+node scripts/no-fake/check.mjs --json               # cho công cụ khác đọc
+node scripts/no-fake/check.mjs --lang vi            # thông báo tiếng Việt (hoặc NOFAKE_LANG=vi)
 ```
 
 Mã thoát: `0` = sạch, `1` = có code giả, `2` = sai cú pháp lệnh.
 
+**Luật cho code app**
+
 | Luật | Mức | Bắt được |
 |---|---|---|
-| `mock-data` | lỗi | `mockProducts`, `fakeUsers`, `DUMMY_DATA`, `hardcodedList`… trong code app |
+| `mock-data` | lỗi | `mockProducts`, `fakeUsers`, `DUMMY_DATA`, `hardcodedList`… |
+| `hardcoded-records` | lỗi | Mọi danh sách từ 2 object trở lên có từ 2 trường nghiệp vụ (`price`, `email`, `total`, `stock`…) viết cứng — **dù tên biến là gì** |
+| `mock-import` | lỗi | Code app import từ file `mock`/`fixture`/`seed`/`fake`/`stub` |
+| `mock-library` | lỗi | faker, msw, miragejs, json-server… trong code app |
+| `static-api-route` | lỗi | `Response.json([{…}])`, `res.json({ data: [{…}] })` |
+| `catch-fake-fallback` | lỗi | `catch { return [{…}] }`, `.catch(() => [{…}])` |
 | `empty-handler` | lỗi | `onClick={() => {}}` |
 | `log-only-handler` | lỗi | `onClick={() => console.log(...)}`, `onClick={() => alert(...)}` |
-| `fake-latency` | lỗi | `setTimeout(() => resolve(data))` giả làm API |
+| `fake-latency` | lỗi | `setTimeout(() => resolve(data))` |
 | `todo-marker` | lỗi | `TODO`, `FIXME`, `HACK` |
 | `not-implemented` | lỗi | "not implemented", "coming soon", "đang phát triển", "chưa triển khai", "sắp ra mắt" |
 | `lorem-ipsum` | lỗi | Chữ lorem ipsum |
 | `placeholder-secret` | lỗi | `YOUR_API_KEY`, `api.example.com`, `<your-token>` |
 | `hardcoded-secret` | lỗi | Key Stripe/OpenAI/AWS/GitHub và JWT viết thẳng trong code |
 | `env-committed` | lỗi | File `.env` bị đưa vào git |
-| `resolved-literal` | cảnh báo | `Promise.resolve([...])` thay cho gọi API |
-| `alert-call` | cảnh báo | `alert()` dùng để giả thông báo thành công |
-| `random-data` | cảnh báo | `Math.random() * 1000` tạo số liệu giả |
+| `catch-empty-fallback` | cảnh báo | `catch { return [] }` — người dùng không biết tải dữ liệu bị lỗi |
+| `local-storage-db` | cảnh báo | `localStorage.setItem` (dùng cho cài đặt thì được, cho dữ liệu nghiệp vụ là giả) |
+| `resolved-literal` | cảnh báo | `Promise.resolve([...])` |
+| `alert-call` | cảnh báo | `alert()` |
+| `random-data` | cảnh báo | `Math.random() * 1000` |
 
-**Tự động bỏ qua** (ở đây dùng mock là hợp lệ): file test/spec, thư mục `tests/`, `e2e/`, `__mocks__/`, fixtures, stories, file seed, migrations, `node_modules`, thư mục build.
+**Luật cho file test** (trong test được dùng mock, nhưng không được gian lận)
 
-**Bỏ qua một dòng**, chỉ khi có người duyệt, và bắt buộc ghi lý do:
+| Luật | Mức | Bắt được |
+|---|---|---|
+| `test-disabled` | lỗi | `.skip`, `.only`, `xit`, `@pytest.mark.skip` |
+| `test-cant-fail` | lỗi | `expect(true).toBe(true)`, `assert.ok(true)`, `assert True` |
+| `e2e-network-mocked` | cảnh báo | `page.route(...)`, `cy.intercept(..., {...})` trong test trình duyệt |
+
+**Luật chống gian lận** (`--tamper <ref>`, CI tự chạy cho mỗi pull request)
+
+| Luật | Bắt được |
+|---|---|
+| `protected-file-changed` | Mọi thay đổi ở `scripts/no-fake/`, `nofake.config.json`, `.githooks/`, file CI, `.claude/settings.json`, các skill, AI review, CODEOWNERS |
+| `test-deleted` | File test bị xóa hoặc bị chuyển ra khỏi thư mục test |
+| `new-ignore` | Một chú thích `no-fake-ignore` mới |
+
+Sau khi xem xét thay đổi đó, người quản lý gắn nhãn **`no-fake-approved`** vào pull request thì check sẽ qua.
+
+**Tự động bỏ qua:** fixtures, `__mocks__/`, stories, file seed, migrations, `node_modules`, thư mục build. File test chỉ áp các luật dành cho test.
+
+**Bỏ qua một dòng**, chỉ khi có người duyệt, và bắt buộc ghi lý do. Dòng bỏ qua vẫn bị `--tamper` báo cáo:
 
 ```ts
 // no-fake-ignore: nội dung demo đã được chủ sản phẩm duyệt
 const DEMO_BANNER = ['Chào mừng'];
 ```
 
-Những dòng được bỏ qua vẫn hiện trong kết quả để người review nhìn thấy.
-
-**Cấu hình** (không bắt buộc): tạo file `nofake.config.json` ở thư mục gốc dự án:
+**Cấu hình** (không bắt buộc): file `nofake.config.json`. Đây cũng là file được bảo vệ.
 
 ```json
 {
@@ -165,25 +233,52 @@ Những dòng được bỏ qua vẫn hiện trong kết quả để người re
 }
 ```
 
-## Giới hạn, nên đọc
+### Kiểm tra trên trình duyệt
 
-- **Quét chữ không bắt được mọi thứ.** AI có thể đổi tên `mockData` thành `items`, hoặc chỉ cập nhật state trên giao diện mà không lưu. Lưới an toàn thật sự là **test lưu dữ liệu**: *làm hành động → tải lại → dữ liệu vẫn còn*. Skill yêu cầu AI viết loại test này. Xem [`kit/skill/references/e2e-persistence.md`](kit/skill/references/e2e-persistence.md).
-- **Rules là lời dặn, hook và CI mới là cưỡng chế.** Hãy bật bảo vệ nhánh main để CI phải qua thì mới được merge.
-- Tên thư mục của Antigravity đã từng thay đổi (`.agent/` → `.agents/`). Bộ này dùng `.agents/` theo tài liệu hiện tại. Bản cũ vẫn đọc `.agent/`: nếu bản của bạn không nhận skill, hãy chép skill sang đó.
+```bash
+node scripts/no-fake/audit-ui.mjs --url http://localhost:3000
+node scripts/no-fake/audit-ui.mjs --start "npm run dev" --url http://localhost:3000   # tự bật và tắt app
+```
+
+| Tùy chọn | |
+|---|---|
+| `--pages /,/products` | các trang bắt đầu (mặc định `/`), tự đi theo link trong cùng site |
+| `--no-crawl`, `--max-pages 10` | giới hạn số trang |
+| `--check-page /products` | trang để tìm lại dữ liệu vừa gửi sau khi tải lại |
+| `--include-destructive` | bấm cả nút Xóa/Hủy… (chỉ dùng với database thử nghiệm!) |
+| `--headed`, `--json`, `--lang vi` | hiện trình duyệt, xuất JSON, tiếng Việt |
+
+| Kết quả | Ý nghĩa |
+|---|---|
+| `fake-save` | Form hiện giá trị mới nhưng không gửi gì — chỉ là state trên giao diện |
+| `form-sent-nothing` | Gửi form mà không có gì lên server |
+| `fake-success-alert` | Báo thành công mà không gửi gì |
+| `dead-button` | Nút hành động (Lưu, Thêm, Thanh toán, Save, Pay…) không làm gì: không gửi yêu cầu, không chuyển trang, không mở form |
+| `save-request-failed` | Yêu cầu tới server nhưng thất bại |
+| `not-persisted` (cảnh báo) | Đã gửi nhưng tải lại trang không thấy giá trị |
+
+Form đăng nhập/đăng ký (có ô mật khẩu), form tìm kiếm và các nút kiểu Xóa được bỏ qua theo mặc định và được liệt kê trong kết quả.
+
+## Giới hạn
+
+- **Không có gì làm cho việc gian lận trở nên không thể.** Các lớp chỉ làm cho nó *bị phát hiện*: mỗi mẹo đã biết đều bị ít nhất một lớp mà AI không tự tắt được bắt lại. Hãy để CI là bắt buộc trên `main`, vì đó là lớp chạy ở nơi AI không kiểm soát được.
+- Máy quét tĩnh dùng mẫu, không phải trình phân tích cú pháp đầy đủ. Nó có thể bỏ sót code lạ và đôi khi báo nhầm code hợp lệ (xử lý bằng `no-fake-ignore` có lý do, hoặc hạ luật xuống `warn`).
+- Kiểm tra trình duyệt gửi form thật, nên hãy chạy với database thử nghiệm. Hiện script chưa tự đăng nhập được; các trang cần đăng nhập cần có phiên sẵn (rất mong được đóng góp).
+- Tên thư mục của Antigravity đã từng thay đổi (`.agent/` → `.agents/`). Bộ này dùng `.agents/` theo tài liệu hiện tại; nếu bản cũ không nhận skill, hãy chép skill sang `.agent/`.
 
 ## Hỏi đáp
 
-**Chạy được trên Windows không?** Được. Mọi thứ đều viết bằng Node.js thuần. Git hook chạy trong shell của Git for Windows.
+**Chạy được trên Windows không?** Được. Mọi thứ đều viết bằng Node.js thuần, git hook chạy trong shell của Git for Windows. CI đã kiểm tra trên Windows, macOS và Linux.
 
-**Dự án cũ đã có rất nhiều TODO, có bị chặn hết không?** Không. Git hook và hook của Claude Code chỉ xét các file *đang sửa*. Khi nào muốn dọn dẹp thì chạy quét toàn bộ, hoặc thêm thư mục cũ vào `exclude`.
+**Dự án cũ có rất nhiều TODO, có bị chặn hết không?** Không. Git hook và hook của Claude chỉ xét các file *đang sửa*. Khi nào muốn dọn dẹp thì chạy quét toàn bộ, hoặc thêm thư mục cũ vào `exclude`.
 
-**Nâng cấp thế nào?** Chạy lại lệnh `init`. File của bộ kit được cập nhật, phần bạn tự sửa ở chỗ khác được giữ nguyên.
+**Nâng cấp thế nào?** Chạy lại `init`. File của bộ kit được cập nhật. CI sẽ báo đây là thay đổi file được bảo vệ, bạn duyệt bằng nhãn `no-fake-approved`.
 
-**Gỡ cài đặt thế nào?** Xóa `scripts/no-fake/`, `.agents/skills/no-fake-code/`, `.agents/workflows/build-real.md`, `.claude/skills/no-fake-code/`, `.githooks/pre-commit`, `.github/workflows/no-fake.yml`, các mục `<!-- no-fake-code -->` trong `AGENTS.md`/`CLAUDE.md`, Stop hook trong `.claude/settings.json`, các script `check:fake`/`prepare`, rồi chạy `git config --unset core.hooksPath`.
+**Gỡ cài đặt thế nào?** Xóa `scripts/no-fake/`, `.agents/skills/no-fake-code/`, `.agents/workflows/build-real.md` và `fake-hunt.md`, `.claude/skills/no-fake-code/`, `.claude/agents/fake-hunter.md`, `.githooks/pre-commit`, `.github/workflows/no-fake.yml`, các mục `no-fake-code` trong `AGENTS.md`, `CLAUDE.md` và `.github/CODEOWNERS`, hai hook trong `.claude/settings.json`, các script `check:fake`/`audit:ui`/`prepare`, rồi chạy `git config --unset core.hooksPath`.
 
 ## Đóng góp
 
-Bạn thấy một kiểu code giả mà script chưa bắt được, hoặc bị báo nhầm? Hãy [mở issue](https://github.com/DoTienSy/no-fake-code/issues) kèm đoạn code mẫu, hoặc gửi pull request có thêm test trong `test/check.test.mjs`. Chạy `npm test` trước khi gửi. Xem [CONTRIBUTING.md](CONTRIBUTING.md).
+Bạn thấy một mẹo lách vẫn lọt qua, hoặc bị báo nhầm? Hãy [mở issue](https://github.com/DoTienSy/no-fake-code/issues) kèm đoạn code mẫu. Mỗi mẹo lách mới sẽ được thêm vào `test/fixtures/evasions/` để nó bị bắt mãi mãi. Chạy `npm test` trước khi gửi pull request. Xem [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Nếu bộ này giúp bạn tránh được một app "toàn đồ giả", hãy bấm ⭐ để nhiều người khác tìm thấy nó.
 

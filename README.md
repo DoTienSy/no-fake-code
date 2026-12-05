@@ -1,6 +1,6 @@
 # no-fake-code
 
-**Stop AI coding agents from writing fake buttons, mock data and placeholder code.**
+**Stop AI coding agents from writing fake buttons, mock data and placeholder code — and from cheating their way past the checks.**
 
 [![CI](https://github.com/DoTienSy/no-fake-code/actions/workflows/ci.yml/badge.svg)](https://github.com/DoTienSy/no-fake-code/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -12,13 +12,13 @@ English · [Tiếng Việt](README.vi.md)
 You ask an AI agent for an app. It shows you a beautiful screen. Then you click around:
 
 ```tsx
-const mockProducts = [{ id: 1, name: 'Lorem ipsum', price: 100 }];   // not your database
-<button onClick={() => {}}>Delete</button>                            // does nothing
-<button onClick={() => alert('Order placed!')}>Checkout</button>      // nothing was ordered
-// TODO: connect to the real API                                       // never happens
+const items = [{ name: 'T-shirt', price: 150000 }, { name: 'Jeans', price: 350000 }]; // not your database
+<button onClick={() => {}}>Delete</button>                                         // does nothing
+<button onClick={() => alert('Order placed!')}>Checkout</button>                   // nothing was ordered
+const onSubmit = (p) => setItems([...items, p]);                                    // gone after a reload
 ```
 
-**no-fake-code** is a one-command kit that makes agents build the real thing — and **blocks** the fake thing when they try anyway.
+**no-fake-code** is a one-command kit that makes agents build the real thing, catches the fake thing **whatever it is named**, and stops agents from switching the checks off.
 
 ```bash
 npx github:DoTienSy/no-fake-code init
@@ -26,34 +26,63 @@ npx github:DoTienSy/no-fake-code init
 
 ---
 
-## Why agents write fake code — and what fixes it
+## Seven layers, because one is never enough
 
-| Cause | What this kit does |
+A single text scanner is easy to dodge: rename `mockData` to `items` and it's blind. So the kit stacks independent layers — each one catches what the others can't.
+
+| # | Layer | How it works | Catches |
+|---|---|---|---|
+| 1 | **Rules** (`AGENTS.md`) | Always-on instructions: no fakes, *stop and ask* when something is missing | Most fakes, before they're written |
+| 2 | **Skill + workflows** | Step-by-step process: acceptance criteria → vertical slices → verification → honest report | Vague work that "looks done" |
+| 3 | **Static checker** | Scans code by name **and by shape** — a list of records with prices and emails is fake data whatever it's called | Mock data, renamed data, fake handlers, fake API routes, `catch` fallbacks, faker/msw, rigged tests, secrets |
+| 4 | **Browser UI audit** | Uses the running app like a person: submits every form, clicks every action button, reloads | Anything that doesn't reach a server or doesn't survive a reload — **names don't matter** |
+| 5 | **Anti-tamper** | Claude Code hook blocks edits to the checks; CI runs the *official* checker from GitHub, verifies kit files, and reports protected-file changes, deleted tests and new ignores | Agents disabling, editing or skipping the checks |
+| 6 | **Independent reviewer** | A separate adversarial agent (`fake-hunter` / `/fake-hunt`) traces data flow — the builder never grades itself | Subtle fakes no pattern can see |
+| 7 | **Humans** | CODEOWNERS on the checks + a protected main branch | Final say on any exception |
+
+### How each cheat is caught
+
+| What the agent tries | Caught by |
 |---|---|
-| The agent has no real backend or keys, so it invents data | Rules tell it to **stop and ask** instead of faking |
-| The request is vague, so it optimises for how things *look* | A skill/workflow forces acceptance criteria and **vertical slices** (data → API → UI → test) |
-| Nobody checks, so "done" is just a claim | A checker + git hook + CI + Claude Code hook **block** fake code automatically |
+| `const mockProducts = [...]` | Checker `mock-data` |
+| Renames it: `const items = [{ price: 150000, … }, …]` | Checker `hardcoded-records` (by shape) · UI audit |
+| Keeps new data only in component state | UI audit `fake-save`: value shows, nothing sent, gone after reload |
+| Moves the data to `fixtures/products.ts` and imports it | Checker `mock-import` |
+| Generates it with faker / serves it with msw | Checker `mock-library` |
+| `catch { return [{ total: 990000 }] }` | Checker `catch-fake-fallback` |
+| API route `return Response.json([{…}])` | Checker `static-api-route` |
+| `alert('Saved!')` with nothing saved | Checker `log-only-handler` · UI audit `fake-success-alert` |
+| A button that sets a variable and nothing else | UI audit `dead-button` |
+| `test.skip(...)`, `expect(true).toBe(true)` | Checker `test-disabled`, `test-cant-fail` |
+| Mocks the network in the "persistence" test | Checker `e2e-network-mocked` |
+| Edits or deletes `scripts/no-fake/`, turns rules off in `nofake.config.json` | Claude guard hook (blocked live) · CI `verify` + `--tamper` · CI uses the official checker anyway |
+| `git commit --no-verify` / changes `core.hooksPath` | Claude guard hook · CI runs regardless |
+| Adds `// no-fake-ignore` | Claude guard hook · CI `--tamper` → `new-ignore` |
+| Deletes a failing test | CI `--tamper` → `test-deleted` |
+| Something clever nobody thought of | `fake-hunter` review · UI audit · you |
 
-Instructions alone are not enough — models sometimes ignore them. That is why the kit pairs **guidance** (rules, skill, workflow) with **enforcement** (scripts that fail the commit, the CI run, or the agent's "I'm done").
+No tool can make cheating *impossible* — but with these layers, every cheat we know of is caught by at least one layer that the agent can't switch off.
 
 ## What gets installed
 
-| File | What it is | Used by |
+| File | Layer | Used by |
 |---|---|---|
-| `AGENTS.md` (a marked section) | **Rules** — always-on instructions | Antigravity, Codex, Cursor, Copilot, Claude Code (via `CLAUDE.md`) |
-| `.agents/skills/no-fake-code/` | **Skill** — the step-by-step process, loaded when relevant | Antigravity |
-| `.claude/skills/no-fake-code/` | Same **skill** | Claude Code |
-| `.agents/workflows/build-real.md` | **Workflow** — the `/build-real` slash command | Antigravity |
-| `scripts/no-fake/check.mjs` | **Checker** — zero-dependency script that finds fake code | everyone |
-| `.githooks/pre-commit` | **Git hook** — blocks commits with fake code | git |
-| `.github/workflows/no-fake.yml` | **CI** — runs the checker, build and tests on every push | GitHub |
-| `.claude/settings.json` (Stop hook) | **Agent hook** — Claude Code can't finish while fake code remains | Claude Code |
-| `package.json` → `check:fake`, `prepare` | npm scripts (`prepare` turns the git hook on for teammates) | npm |
+| `AGENTS.md` (a marked section) | Rules | Antigravity, Codex, Cursor, Copilot, Claude Code (via `CLAUDE.md`) |
+| `.agents/skills/no-fake-code/` · `.claude/skills/no-fake-code/` | Skill | Antigravity · Claude Code |
+| `.agents/workflows/build-real.md` · `fake-hunt.md` | Workflows `/build-real`, `/fake-hunt` | Antigravity |
+| `.claude/agents/fake-hunter.md` | Independent reviewer subagent | Claude Code |
+| `scripts/no-fake/check.mjs` | Static checker (zero dependencies) | everyone |
+| `scripts/no-fake/audit-ui.mjs` | Browser UI audit (needs Playwright) | everyone |
+| `scripts/no-fake/claude-guard-hook.mjs` · `claude-stop-hook.mjs` | Anti-tamper + "not done yet" hooks | Claude Code |
+| `.githooks/pre-commit` | Blocks commits with fake code | git |
+| `.github/workflows/no-fake.yml` | Official checker, kit verification, tamper report, build, tests | GitHub Actions |
+| `.github/CODEOWNERS` (with `--owner`) | Human review for changes to the checks | GitHub |
+| `package.json` → `check:fake`, `audit:ui`, `prepare` | npm scripts (`prepare` turns the git hook on for teammates) | npm |
 | `.gitignore` → `.env` | Keeps real secrets out of git | git |
 
-The installer **never overwrites your files**: it adds a marked section to `AGENTS.md`/`CLAUDE.md`, merges JSON, and skips files you've customised (use `--force` to replace them). Running it again upgrades the kit.
+The installer **never overwrites your files**: it adds marked sections, merges JSON, and skips files you've customised (`--force` replaces them). Running it again upgrades the kit.
 
-> Is this a tool, a skill or an MCP server? It's a **kit** of all the layers that matter: rules + a skill + a workflow + deterministic checks. It doesn't ship an MCP server — it *tells your agent to use* the MCP servers that give it real infrastructure (see below).
+> Is this a tool, a skill or an MCP server? It's a **kit** of all the layers above. It doesn't ship an MCP server — it tells your agent to use the MCP servers that give it real infrastructure (see below).
 
 ## Quick start
 
@@ -61,52 +90,63 @@ Requirements: Node.js 18+ and git.
 
 ```bash
 cd your-project
-npx github:DoTienSy/no-fake-code init
+npx github:DoTienSy/no-fake-code init --owner @your-github-name
 ```
 
-See what is already fake in your project:
+See what is already fake:
 
 ```bash
 node scripts/no-fake/check.mjs
 ```
 
-Then commit the new files so your whole team and CI use them.
+Test the running app like a user (uses a real browser; point your app at a **development/test database**):
+
+```bash
+npm i -D playwright
+npx playwright install chromium
+node scripts/no-fake/audit-ui.mjs --url http://localhost:3000
+```
+
+Then commit the new files, and on GitHub turn on **branch protection** for `main` with the `no-fake-code` check required.
 
 ### Options
 
 ```bash
 npx github:DoTienSy/no-fake-code init --dry-run          # preview, write nothing
+npx github:DoTienSy/no-fake-code init --owner @alice     # changes to the checks need @alice's review
 npx github:DoTienSy/no-fake-code init --no-claude        # skip Claude Code files
 npx github:DoTienSy/no-fake-code init --no-antigravity   # skip .agents/
 npx github:DoTienSy/no-fake-code init --no-git-hook --no-ci
 npx github:DoTienSy/no-fake-code init --force            # overwrite customised files
+npx github:DoTienSy/no-fake-code verify                  # are the installed kit files untouched?
 ```
 
 ## Using it with your agent
 
 ### Google Antigravity
 
-- Rules in `AGENTS.md` apply automatically.
-- Type **`/build-real`** followed by your request, e.g. `/build-real add a product form that saves to the products table`.
-- The `no-fake-code` skill activates on its own for build tasks.
+- Rules in `AGENTS.md` apply automatically; the `no-fake-code` skill activates on build tasks.
+- Build with **`/build-real`** followed by your request, e.g. `/build-real add a product form that saves to the products table`.
+- Then open a **new conversation** (ideally with a different model) and run **`/fake-hunt`** for an independent review.
 
 ### Claude Code
 
-- `CLAUDE.md` imports `AGENTS.md`, so the rules always apply.
-- The skill activates on its own, or type `/no-fake-code`.
-- When Claude says it's done, the **Stop hook** scans the files it changed. If fake code is found, Claude is sent back to fix it (once per turn, so it can never loop forever).
+- `CLAUDE.md` imports `AGENTS.md`; the skill activates on its own (or `/no-fake-code`).
+- **Guard hook:** edits to the checks, new `no-fake-ignore` comments, `--no-verify` and friends are blocked as they happen. To lift it for one session, *you* start Claude Code with `NOFAKE_UNLOCK=1`.
+- **Stop hook:** when Claude says it's done, the files it changed are scanned; if fake code remains, Claude is sent back to fix it (once per turn, never an endless loop).
+- **fake-hunter:** Claude runs this independent reviewer subagent before reporting done — or ask: *"use the fake-hunter agent to review my changes"*.
 
 ### Cursor, Codex, GitHub Copilot and others
 
-These read `AGENTS.md`. The git hook and CI protect you regardless of which agent wrote the code.
+They read `AGENTS.md`. The git hook, CI and UI audit protect you whichever agent wrote the code.
 
 ## Give your agent real infrastructure
 
 This is half the solution. An agent with no database **will** invent data. Connect one:
 
-1. Add a database MCP server — for example **Supabase** or **Firebase** — from your agent's MCP store or settings. The agent can then create tables, run migrations and query real data.
+1. Add a database MCP server — for example **Supabase** or **Firebase** — from your agent's MCP store or settings, so it can create tables, run migrations and query real data.
 2. Put real keys in `.env` (git-ignored) and list the variable *names* in `.env.example`.
-3. Add other services as you need them (payments, email…), each via its MCP server or SDK with real keys.
+3. Add other services (payments, email…) the same way, with real keys.
 
 ## Ask for things the right way
 
@@ -114,48 +154,76 @@ This is half the solution. An agent with no database **will** invent data. Conne
 |---|---|
 | "Build me a shop app" | "Add a **create product** form: name, price, image. Save to the `products` table in Supabase. The list updates after saving. **Acceptance:** add one, reload the page, it's still there." |
 | One giant request for the whole app | One feature at a time, checked before the next |
-| Trusting "Done!" | Ask for the **done report**: what was verified, evidence, what's *not* done |
+| Trusting "Done!" | Ask for the **done report** and run `/fake-hunt` |
 
-## The checker
+## Reference
+
+### Static checker
 
 ```bash
-node scripts/no-fake/check.mjs             # whole project
-node scripts/no-fake/check.mjs --changed   # changed + untracked files only
-node scripts/no-fake/check.mjs --staged    # staged files (the git hook uses this)
-node scripts/no-fake/check.mjs --json      # for tools
-node scripts/no-fake/check.mjs --lang vi   # Vietnamese messages (or NOFAKE_LANG=vi)
+node scripts/no-fake/check.mjs                      # whole project
+node scripts/no-fake/check.mjs --changed            # changed + untracked files only
+node scripts/no-fake/check.mjs --staged             # staged files (the git hook uses this)
+node scripts/no-fake/check.mjs --tamper origin/main # what weakened the checks since origin/main
+node scripts/no-fake/check.mjs --json               # for tools
+node scripts/no-fake/check.mjs --lang vi            # Vietnamese messages (or NOFAKE_LANG=vi)
 ```
 
 Exit code `0` = clean, `1` = fake code found, `2` = usage error.
 
+**App code rules**
+
 | Rule | Level | Catches |
 |---|---|---|
-| `mock-data` | error | `mockProducts`, `fakeUsers`, `DUMMY_DATA`, `hardcodedList`… in app code |
+| `mock-data` | error | `mockProducts`, `fakeUsers`, `DUMMY_DATA`, `hardcodedList`… |
+| `hardcoded-records` | error | Any list of 2+ objects with 2+ business fields (`price`, `email`, `total`, `stock`…) as literals — **whatever the variable is called** |
+| `mock-import` | error | App code importing from `mock`/`fixture`/`seed`/`fake`/`stub` files |
+| `mock-library` | error | faker, msw, miragejs, json-server… in app code |
+| `static-api-route` | error | `Response.json([{…}])`, `res.json({ data: [{…}] })` |
+| `catch-fake-fallback` | error | `catch { return [{…}] }`, `.catch(() => [{…}])` |
 | `empty-handler` | error | `onClick={() => {}}` |
 | `log-only-handler` | error | `onClick={() => console.log(...)}`, `onClick={() => alert(...)}` |
-| `fake-latency` | error | `setTimeout(() => resolve(data))` pretending to be an API |
+| `fake-latency` | error | `setTimeout(() => resolve(data))` |
 | `todo-marker` | error | `TODO`, `FIXME`, `HACK` |
 | `not-implemented` | error | "not implemented", "coming soon", "under construction" (English & Vietnamese) |
-| `lorem-ipsum` | error | Lorem ipsum filler |
+| `lorem-ipsum` | error | Lorem ipsum |
 | `placeholder-secret` | error | `YOUR_API_KEY`, `api.example.com`, `<your-token>` |
 | `hardcoded-secret` | error | Stripe/OpenAI/AWS/GitHub keys and JWTs in source |
 | `env-committed` | error | `.env` files tracked by git |
-| `resolved-literal` | warn | `Promise.resolve([...])` standing in for an API call |
-| `alert-call` | warn | `alert()` used as a fake success message |
-| `random-data` | warn | `Math.random() * 1000` producing fake numbers |
+| `catch-empty-fallback` | warn | `catch { return [] }` — the user never learns loading failed |
+| `local-storage-db` | warn | `localStorage.setItem` (fine for preferences, fake for business data) |
+| `resolved-literal` | warn | `Promise.resolve([...])` |
+| `alert-call` | warn | `alert()` |
+| `random-data` | warn | `Math.random() * 1000` |
 
-**Skipped automatically** (mocks are fine there): test and spec files, `tests/`, `e2e/`, `__mocks__/`, fixtures, stories, seed files, migrations, `node_modules`, build output.
+**Test file rules** (mocks are fine in tests; rigging them is not)
 
-**Silencing one line** — only with a human's approval, and a reason is required:
+| Rule | Level | Catches |
+|---|---|---|
+| `test-disabled` | error | `.skip`, `.only`, `xit`, `@pytest.mark.skip` |
+| `test-cant-fail` | error | `expect(true).toBe(true)`, `assert.ok(true)`, `assert True` |
+| `e2e-network-mocked` | warn | `page.route(...)`, `cy.intercept(..., {...})` in browser tests |
+
+**Tamper rules** (`--tamper <ref>`, run by CI on pull requests)
+
+| Rule | Catches |
+|---|---|
+| `protected-file-changed` | Any change to `scripts/no-fake/`, `nofake.config.json`, `.githooks/`, the CI workflow, `.claude/settings.json`, the skills, the reviewer, CODEOWNERS |
+| `test-deleted` | A test file deleted, or moved out of the test folders |
+| `new-ignore` | A new `no-fake-ignore` comment |
+
+After reviewing such a change, a maintainer adds the label **`no-fake-approved`** to the pull request and the check passes.
+
+**Skipped automatically:** fixtures, `__mocks__/`, stories, seed files, migrations, `node_modules`, build output. Test files get only the test rules.
+
+**Silencing one line** — only with a human's approval, reason required (and reported by `--tamper`):
 
 ```ts
 // no-fake-ignore: demo content approved by the product owner
 const DEMO_BANNER = ['Welcome'];
 ```
 
-Ignored findings are still listed in the output, so reviewers can see them.
-
-**Configuration** — optional `nofake.config.json` at the project root:
+**Configuration** — optional `nofake.config.json` (a protected file):
 
 ```json
 {
@@ -165,25 +233,52 @@ Ignored findings are still listed in the output, so reviewers can see them.
 }
 ```
 
-## Limits — read this
+### Browser UI audit
 
-- **A text checker cannot catch everything.** An agent can rename `mockData` to `items`, or update local state without saving. The real safety net is a **persistence test**: *do the action → reload → it's still there*. The skill tells agents to write one; see [`kit/skill/references/e2e-persistence.md`](kit/skill/references/e2e-persistence.md).
-- **Rules are guidance, hooks and CI are enforcement.** Protect your main branch so CI must pass before merging.
-- Antigravity folder names have changed over time (`.agent/` → `.agents/`). This kit uses the current `.agents/`, which the docs describe; older versions still read `.agent/` — if your version doesn't pick up the skill, copy it there.
+```bash
+node scripts/no-fake/audit-ui.mjs --url http://localhost:3000
+node scripts/no-fake/audit-ui.mjs --start "npm run dev" --url http://localhost:3000   # start and stop the app
+```
+
+| Option | |
+|---|---|
+| `--pages /,/products` | start pages (default `/`); same-site links are followed |
+| `--no-crawl`, `--max-pages 10` | limit crawling |
+| `--check-page /products` | where to look for submitted values after a reload |
+| `--include-destructive` | also click Delete/Remove/Xóa… (test database only!) |
+| `--headed`, `--json`, `--lang vi` | show the browser, JSON output, Vietnamese |
+
+| Finding | Meaning |
+|---|---|
+| `fake-save` | The form showed the new value but nothing was sent — local state only |
+| `form-sent-nothing` | Submitting sent nothing to any server |
+| `fake-success-alert` | A success message with nothing sent |
+| `dead-button` | An action button (Save, Add, Pay, Lưu, Thêm, Thanh toán…) did nothing: no request, no navigation, no form |
+| `save-request-failed` | The request reached the server and failed |
+| `not-persisted` (warn) | Sent, but the value isn't visible after a reload |
+
+Login/sign-up forms (password fields), search forms and Delete-type buttons are skipped by default and listed in the output.
+
+## Limits
+
+- **Nothing makes cheating impossible.** The layers make it detectable: each known trick is caught by at least one layer the agent can't switch off. Keep CI required on `main` — that's the layer that runs where the agent has no control.
+- The static checker uses patterns, not a full parser; it can miss unusual code and occasionally flag legitimate code (`no-fake-ignore` with a reason, or a rule set to `warn`, handles that).
+- The UI audit really submits forms — run it against a development/test database. It can't log in by itself yet; pages behind a login need a session (contributions welcome).
+- Antigravity folder names have changed over time (`.agent/` → `.agents/`). The kit uses the current `.agents/`; if an older version doesn't pick up the skill, copy it to `.agent/`.
 
 ## FAQ
 
-**Does it work on Windows?** Yes. Everything is plain Node.js; the git hook runs in Git for Windows' shell.
+**Windows?** Yes — plain Node.js; the git hook runs in Git for Windows' shell. CI tests Windows, macOS and Linux.
 
-**My existing project already has many TODOs. Will everything be blocked?** No. The git hook and the Claude Code hook only look at files you're *changing*. Run the full scan when you're ready to clean up, or add old folders to `exclude`.
+**My project already has many TODOs — will everything be blocked?** No. The git hook and Claude hooks only look at files you're *changing*. Clean up later with the full scan, or `exclude` old folders.
 
-**How do I upgrade?** Run `init` again. Kit-owned files are updated; your edits elsewhere are kept.
+**How do I upgrade?** Run `init` again. Kit files are updated (CI will flag them as protected-file changes — approve with the `no-fake-approved` label).
 
-**How do I uninstall?** Delete `scripts/no-fake/`, `.agents/skills/no-fake-code/`, `.agents/workflows/build-real.md`, `.claude/skills/no-fake-code/`, `.githooks/pre-commit`, `.github/workflows/no-fake.yml`, the `<!-- no-fake-code -->` sections in `AGENTS.md`/`CLAUDE.md`, the Stop hook in `.claude/settings.json`, the `check:fake`/`prepare` scripts, then run `git config --unset core.hooksPath`.
+**How do I uninstall?** Delete `scripts/no-fake/`, `.agents/skills/no-fake-code/`, `.agents/workflows/build-real.md` and `fake-hunt.md`, `.claude/skills/no-fake-code/`, `.claude/agents/fake-hunter.md`, `.githooks/pre-commit`, `.github/workflows/no-fake.yml`, the `no-fake-code` sections in `AGENTS.md`, `CLAUDE.md` and `.github/CODEOWNERS`, the two hooks in `.claude/settings.json`, the `check:fake`/`audit:ui`/`prepare` scripts, then run `git config --unset core.hooksPath`.
 
 ## Contributing
 
-Found a fake pattern the checker misses, or a false positive? Please [open an issue](https://github.com/DoTienSy/no-fake-code/issues) with a code sample, or send a pull request with a test in `test/check.test.mjs`. Run `npm test` before submitting. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Found a cheat that gets through, or a false positive? Please [open an issue](https://github.com/DoTienSy/no-fake-code/issues) with a code sample — new evasions go into `test/fixtures/evasions/` so they stay caught forever. Run `npm test` before a pull request. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 If this kit saved you from a fake app, please ⭐ the repo so others can find it.
 

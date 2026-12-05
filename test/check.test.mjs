@@ -32,10 +32,10 @@ test('fake app: ignore comment with a reason silences one line, without a reason
   assert.equal(r.ignored, 1);
 });
 
-test('real app: no findings; tests and seed files are skipped', () => {
+test('real app: no findings; seed files skipped, honest tests may use mocks', () => {
   const r = scan({ root: path.join(fixtures, 'real-app') });
   assert.deepEqual(r.findings, []);
-  assert.equal(r.filesScanned, 1);
+  assert.equal(r.filesScanned, 2); // app file + test file (seed skipped)
 });
 
 test('legitimate code is not flagged', () => {

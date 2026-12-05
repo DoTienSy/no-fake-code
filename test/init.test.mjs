@@ -19,6 +19,9 @@ test('init installs every piece into an empty git project', () => {
   for (const f of [
     'AGENTS.md', 'CLAUDE.md', '.gitignore',
     'scripts/no-fake/check.mjs', 'scripts/no-fake/claude-stop-hook.mjs', 'scripts/no-fake/setup-hooks.mjs',
+    'scripts/no-fake/claude-guard-hook.mjs', 'scripts/no-fake/audit-ui.mjs',
+    '.agents/workflows/fake-hunt.md', '.claude/agents/fake-hunter.md',
+    '.agents/skills/no-fake-code/references/fake-hunter.md',
     '.agents/skills/no-fake-code/SKILL.md', '.agents/skills/no-fake-code/references/done-report.md',
     '.agents/workflows/build-real.md',
     '.claude/skills/no-fake-code/SKILL.md', '.claude/settings.json',
@@ -34,6 +37,9 @@ test('init installs every piece into an empty git project', () => {
   assert.equal(execFileSync('git', ['-C', dir, 'config', 'core.hooksPath'], { encoding: 'utf8' }).trim(), '.githooks');
   const settings = JSON.parse(read(dir, '.claude/settings.json'));
   assert.match(settings.hooks.Stop[0].hooks[0].command, /claude-stop-hook\.mjs/);
+  assert.match(settings.hooks.PreToolUse[0].hooks[0].command, /claude-guard-hook\.mjs/);
+  assert.equal(pkg.scripts['audit:ui'], 'node scripts/no-fake/audit-ui.mjs');
+  assert.match(read(dir, '.github/workflows/no-fake.yml'), /github:DoTienSy\/no-fake-code#v\d+\.\d+\.\d+ check/);
   if (process.platform !== 'win32') assert.ok(fs.statSync(path.join(dir, '.githooks/pre-commit')).mode & 0o111);
 });
 
@@ -53,6 +59,7 @@ test('init keeps existing content and is idempotent', () => {
   const second = init(dir);
   assert.equal(read(dir, 'AGENTS.md'), once);
   assert.equal(JSON.parse(read(dir, '.claude/settings.json')).hooks.Stop.length, 1);
+  assert.equal(JSON.parse(read(dir, '.claude/settings.json')).hooks.PreToolUse.length, 1);
   assert.ok(second.log.every((l) => l.status === 'unchanged' || l.status === 'skipped'), JSON.stringify(second.log));
 });
 

@@ -18,3 +18,16 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: git config --global user.email "ci@example.invalid" && git config --global user.name "CI"
       - run: npm test
+
+  ui-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: git config --global user.email "ci@example.invalid" && git config --global user.name "CI"
+      - run: npm install --no-save playwright
+      - run: npx playwright install --with-deps chromium
+      - name: All tests, including the real-browser UI audit
+        run: npm test

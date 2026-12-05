@@ -3,19 +3,33 @@ name: no-fake-code
 on:
   push:
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
 
 jobs:
   no-fake:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
           node-version: 22
 
-      - name: Check for fake code (mock data, fake buttons, placeholders)
-        run: node scripts/no-fake/check.mjs
+      # The official checker is downloaded from GitHub — not the copy in this repository —
+      # so editing scripts/no-fake/ cannot switch the check off.
+      - name: Check for fake code (mock data, fake buttons, placeholders, rigged tests)
+        run: npx --yes github:DoTienSy/no-fake-code#v1.1.0 check
+
+      - name: Kit files are unmodified
+        run: npx --yes github:DoTienSy/no-fake-code#v1.1.0 verify
+
+      # Pull requests: changes that weaken the checks need a human.
+      # After reviewing them, a maintainer adds the label "no-fake-approved" to the pull request.
+      - name: Changes that weaken the checks (protected files, deleted tests, new ignores)
+        if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'no-fake-approved')
+        run: npx --yes github:DoTienSy/no-fake-code#v1.1.0 check --tamper origin/${{ github.base_ref }}
 
       - name: Install dependencies
         if: hashFiles('package-lock.json') != ''
@@ -28,3 +42,13 @@ jobs:
       - name: Test
         if: hashFiles('package-lock.json') != ''
         run: npm run test --if-present
+
+      # Optional: use the running app like a person would (needs a test database).
+      # Uncomment and set the start command, URL and the env vars your app needs.
+      # - name: UI audit
+      #   if: hashFiles('package-lock.json') != ''
+      #   env:
+      #     DATABASE_URL: ${{ secrets.TEST_DATABASE_URL }}
+      #   run: |
+      #     npx playwright install --with-deps chromium
+      #     node scripts/no-fake/audit-ui.mjs --start "npm run dev" --url http://localhost:3000
