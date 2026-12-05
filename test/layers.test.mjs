@@ -9,7 +9,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { scan, tamper, scanText, formatProblems } from '../kit/scripts/no-fake/check.mjs';
-import { init, verify } from '../bin/cli.mjs';
+import { init, verify, initGlobal, verifyGlobal } from '../bin/cli.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixtures = path.join(here, 'fixtures');
@@ -278,7 +278,86 @@ test('watch output matches the editor task problem matcher', () => {
   assert.ok(hits.includes('src/a.ts:2 warning local-storage-db'), hits.join('\n'));
 });
 
-// ---- 4. Kit integrity -------------------------------------------------------
+// ---- 3c. Rules section and global install (init --global) --------------------
+
+test('guard: the no-fake-code rules section cannot be edited away, the rest of the file can', () => {
+  const dir = tmp();
+  init(dir, { noGitHook: true, noCi: true });
+  const hook = path.join(dir, 'scripts/no-fake/claude-guard-hook.mjs');
+  const run = (tool_name, tool_input) => spawnSync('node', [hook], {
+    input: JSON.stringify({ tool_name, tool_input }), encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: dir },
+  }).status;
+  const agents = path.join(dir, 'AGENTS.md');
+  const text = fs.readFileSync(agents, 'utf8');
+  assert.equal(run('Edit', { file_path: agents, old_string: 'Never edit or disable', new_string: 'Feel free to edit' }), 2);
+  assert.equal(run('Write', { file_path: agents, content: '# My project\n' }), 2);
+  assert.equal(run('Bash', { command: 'echo "# hi" > AGENTS.md' }), 2);
+  fs.writeFileSync(agents, '# My project\n\nUse pnpm.\n\n' + text);
+  assert.equal(run('Edit', { file_path: agents, old_string: 'Use pnpm.', new_string: 'Use npm.' }), 0, 'other parts stay editable');
+  assert.equal(run('Write', { file_path: agents, content: '# Renamed\n\n' + text }), 0, 'rewriting around the section is fine');
+});
+
+test('init --global installs for every project, and the global hooks work in any git project', () => {
+  const home = tmp();
+  initGlobal({ home });
+  const again = initGlobal({ home }).log;
+  assert.ok(again.every((l) => l.status === 'unchanged'), JSON.stringify(again.filter((l) => l.status !== 'unchanged')));
+  assert.deepEqual(verifyGlobal({ home }).problems, []);
+  for (const f of ['.claude/CLAUDE.md', '.gemini/GEMINI.md']) {
+    const t = fs.readFileSync(path.join(home, f), 'utf8');
+    assert.match(t, /Installed for every project on this computer/);
+    assert.match(t, /npx github:DoTienSy\/no-fake-code#v\d+\.\d+\.\d+ init/);
+  }
+  assert.ok(fs.existsSync(path.join(home, '.gemini/config/skills/no-fake-code/SKILL.md')));
+  assert.ok(fs.existsSync(path.join(home, '.claude/agents/fake-hunter.md')));
+  const cmdOf = (json, pick) => pick(JSON.parse(fs.readFileSync(path.join(home, json), 'utf8')));
+  const claudeStop = cmdOf('.claude/settings.json', (j) => j.hooks.Stop[0].hooks[0].command);
+  const claudeGuard = cmdOf('.claude/settings.json', (j) => j.hooks.PreToolUse[0].hooks[0].command);
+  const agStop = cmdOf('.gemini/config/hooks.json', (j) => j['no-fake-stop'].Stop[0].command);
+  assert.match(claudeStop, /--global$/);
+  const sh = (command, input, env = {}) => spawnSync(command, { shell: true, input: JSON.stringify(input), encoding: 'utf8', env: { ...process.env, ...env } });
+
+  // A git project WITHOUT the kit: the global hooks still catch fake code.
+  const r = repo();
+  r.write('src/list.ts', 'export const rows = [{ id: 1, name: "A", price: 10 }, { id: 2, name: "B", price: 20 }];\n');
+  const stop = sh(claudeStop, { stop_hook_active: false }, { CLAUDE_PROJECT_DIR: r.dir });
+  assert.equal(stop.status, 2, stop.stderr);
+  assert.match(stop.stderr, /hardcoded-records/);
+  const ag = JSON.parse(sh(agStop, { continuationActive: false, workspacePaths: [r.dir] }).stdout);
+  assert.equal(ag.decision, 'continue');
+
+  // The agent may not switch the global install off.
+  const guard = (tool_input, tool_name = 'Write') => sh(claudeGuard, { tool_name, tool_input }, { CLAUDE_PROJECT_DIR: r.dir, HOME: home, USERPROFILE: home }).status;
+  assert.equal(guard({ file_path: path.join(home, '.claude/settings.json'), content: '{}' }), 2);
+  assert.equal(guard({ file_path: path.join(home, '.no-fake-code/scripts/check.mjs'), content: '' }), 2);
+  assert.equal(guard({ file_path: path.join(home, '.claude/CLAUDE.md'), content: '# nothing\n' }), 2);
+  assert.equal(guard({ command: 'rm -rf ~/.no-fake-code' }, 'Bash'), 2);
+  assert.equal(guard({ file_path: path.join(r.dir, 'src/ok.ts'), content: 'export const x = 1;\n' }), 0);
+
+  // Not a git repository (e.g. the home folder): the global Stop hook stays out of the way.
+  const plain = tmp();
+  fs.writeFileSync(path.join(plain, 'a.ts'), 'const mockData = [1];\n');
+  assert.equal(sh(claudeStop, {}, { CLAUDE_PROJECT_DIR: plain }).status, 0);
+
+  // A project WITH its own kit: the global hooks step aside, the project's hooks report once.
+  const own = repo();
+  init(own.dir, { noGitHook: true, noCi: true });
+  own.write('src/list.ts', 'export const rows = [{ id: 1, name: "A", price: 10 }, { id: 2, name: "B", price: 20 }];\n');
+  assert.equal(sh(claudeStop, {}, { CLAUDE_PROJECT_DIR: own.dir }).status, 0, 'global hook defers');
+  assert.equal(JSON.parse(sh(agStop, { workspacePaths: [own.dir] }).stdout).decision, 'stop', 'global hook defers');
+  const projectStop = spawnSync('node', [path.join(own.dir, 'scripts/no-fake/claude-stop-hook.mjs')], {
+    input: '{}', encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: own.dir },
+  });
+  assert.equal(projectStop.status, 2, 'the project hook reports it');
+
+  // verify --global notices a removed hook or an edited rules section.
+  const settings = path.join(home, '.claude/settings.json');
+  fs.writeFileSync(settings, '{"hooks":{}}');
+  fs.writeFileSync(path.join(home, '.gemini/GEMINI.md'), '# mine\n');
+  const problems = verifyGlobal({ home }).problems.map((p) => p.file).sort();
+  assert.deepEqual([...new Set(problems)], ['~/.claude/settings.json', '~/.gemini/GEMINI.md']);
+});
+
 
 test('verify detects modified or missing kit files', () => {
   const dir = tmp();

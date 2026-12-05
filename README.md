@@ -125,6 +125,23 @@ CI is the one layer that runs where the agent has no control — make it require
 
 From then on, work happens in pull requests, and nothing reaches `main` until `no-fake` is green. Changes to the checks need the `no-fake-approved` label (and, with `--owner`, your review).
 
+### Install once for every project (`--global`)
+
+Want the rules in **every** project, including apps that don't exist yet? Install it into your home folder once:
+
+```bash
+npx github:DoTienSy/no-fake-code init --global
+npx github:DoTienSy/no-fake-code verify --global     # check it any time
+```
+
+| Where | What |
+|---|---|
+| `~/.no-fake-code/scripts/` | One copy of the checker, UI audit and hooks |
+| `~/.claude/CLAUDE.md` · `~/.claude/skills/no-fake-code/` · `~/.claude/agents/fake-hunter.md` · `~/.claude/settings.json` | Claude Code: rules, skill, reviewer, Stop + guard hooks for every project |
+| `~/.gemini/GEMINI.md` · `~/.gemini/config/skills/no-fake-code/` · `~/.gemini/config/hooks.json` | Antigravity: global rules, skill and hooks ([docs](https://antigravity.google/docs/customization-discovery)) |
+
+The global rules tell the agent to **install the full kit into every new app it creates** (git hook, CI, UI audit, editor task), and to ask once before adding it to an existing project. Until then, the global hooks check any git project you work in; in a project that has its own kit, they step aside so nothing is reported twice. The agent can't edit the global install or the no-fake-code section of `CLAUDE.md` / `GEMINI.md` — the guard hook blocks it. Run `init --global` again to upgrade.
+
 ### Options
 
 ```bash
@@ -319,7 +336,7 @@ Login/sign-up forms (password fields), search forms, Log out and Delete-type but
 
 **How do I upgrade?** Run `init` again. Kit files are updated (CI will flag them as protected-file changes — approve with the `no-fake-approved` label).
 
-**How do I uninstall?** Delete `scripts/no-fake/`, `.agents/skills/no-fake-code/`, `.agents/workflows/build-real.md` and `fake-hunt.md`, `.claude/skills/no-fake-code/`, `.claude/agents/fake-hunter.md`, `.githooks/pre-commit`, `.github/workflows/no-fake.yml`, the `no-fake-code` sections in `AGENTS.md`, `CLAUDE.md` and `.github/CODEOWNERS`, the two hooks in `.claude/settings.json`, `no-fake-guard` and `no-fake-stop` in `.agents/hooks.json`, the `no-fake-code: watch` task in `.vscode/tasks.json`, the `check:fake`/`audit:ui`/`prepare` scripts, then run `git config --unset core.hooksPath`.
+**How do I uninstall?** Delete `scripts/no-fake/`, `.agents/skills/no-fake-code/`, `.agents/workflows/build-real.md` and `fake-hunt.md`, `.claude/skills/no-fake-code/`, `.claude/agents/fake-hunter.md`, `.githooks/pre-commit`, `.github/workflows/no-fake.yml`, the `no-fake-code` sections in `AGENTS.md`, `CLAUDE.md` and `.github/CODEOWNERS`, the two hooks in `.claude/settings.json`, `no-fake-guard` and `no-fake-stop` in `.agents/hooks.json`, the `no-fake-code: watch` task in `.vscode/tasks.json`, the `check:fake`/`audit:ui`/`prepare` scripts, then run `git config --unset core.hooksPath`. For `--global`: delete `~/.no-fake-code/`, the two skill folders and `~/.claude/agents/fake-hunter.md`, the `no-fake-code` sections of `~/.claude/CLAUDE.md` and `~/.gemini/GEMINI.md`, and the hooks in `~/.claude/settings.json` and `~/.gemini/config/hooks.json`.
 
 ## Contributing
 

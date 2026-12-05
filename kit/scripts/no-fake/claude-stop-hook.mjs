@@ -2,19 +2,16 @@
 // Claude Code "Stop" hook: when Claude says it is done, check the files it changed.
 // If fake code is found, exit 2 so Claude Code sends the report back and Claude keeps working.
 // Only blocks once per stop (stop_hook_active), so it can never loop forever.
-import fs from 'node:fs';
-import { scan, format } from './check.mjs';
+// With --global (installed by "init --global" for every project) it only checks git projects,
+// and steps aside when the project has its own copy of this hook.
+import { scan, format, isGitRepo } from './check.mjs';
+import { readStdinJson, projectHasOwnHook } from './guard.mjs';
 
-let input = {};
-try {
-  input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
-} catch {
-  input = {};
-}
-
+const input = readStdinJson() || {};
 if (input.stop_hook_active) process.exit(0);
 
 const root = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
+if (process.argv.includes('--global') && (!isGitRepo(root) || projectHasOwnHook(root, 'claude', 'stop'))) process.exit(0);
 let result;
 try {
   result = scan({ root, mode: 'changed' });
