@@ -1,0 +1,303 @@
+#!/usr/bin/env node
+// no-fake-code CLI — installs the kit into a project and runs the checker.
+//   npx github:DoTienSy/no-fake-code init [dir]
+//   npx github:DoTienSy/no-fake-code check [dir]
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { run as runCheck, VERSION } from '../kit/scripts/no-fake/check.mjs';
+
+const KIT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'kit');
+const START = '<!-- no-fake-code:start -->';
+const END = '<!-- no-fake-code:end -->';
+const HOOK_MARK = 'claude-stop-hook.mjs';
+
+const HELP = `no-fake-code ${VERSION} — stop AI coding agents from writing fake buttons, mock data and placeholder code.
+
+Usage:
+  npx github:DoTienSy/no-fake-code init [dir] [options]   install the kit into a project
+  npx github:DoTienSy/no-fake-code check [dir] [options]  scan a project for fake code
+
+init options:
+  --dry-run          show what would change, write nothing
+  --force            overwrite files you may have edited (workflow, CI, git hook)
+  --no-antigravity   skip .agents/ (Antigravity skill + /build-real workflow)
+  --no-claude        skip CLAUDE.md, .claude/skills and the Claude Code Stop hook
+  --no-git-hook      skip the pre-commit hook
+  --no-ci            skip the GitHub Actions workflow
+
+check options:
+  --changed | --staged | --json | --lang vi   (see: check --help)
+`;
+
+function read(file) {
+  return fs.readFileSync(file, 'utf8');
+}
+
+export function init(target, opts = {}) {
+  const root = path.resolve(target || '.');
+  if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+    throw new Error(`Folder not found: ${root}`);
+  }
+  const log = [];
+  const note = (status, file, extra = '') => log.push({ status, file, extra });
+
+  const write = (rel, content, mode) => {
+    if (opts.dryRun) return;
+    const abs = path.join(root, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content);
+    if (mode) fs.chmodSync(abs, mode);
+  };
+
+  // Files the kit owns: always kept up to date (this is how upgrades work).
+  const syncOwned = (rel, content, mode) => {
+    const abs = path.join(root, rel);
+    if (fs.existsSync(abs)) {
+      if (read(abs) === content) return note('unchanged', rel);
+      write(rel, content, mode);
+      return note('updated', rel);
+    }
+    write(rel, content, mode);
+    note('created', rel);
+  };
+
+  // Files the user may customise: never overwritten unless --force.
+  const createOnce = (rel, content, mode) => {
+    const abs = path.join(root, rel);
+    if (fs.existsSync(abs)) {
+      if (read(abs) === content) return note('unchanged', rel);
+      if (!opts.force) return note('skipped', rel, 'already exists (use --force to overwrite)');
+      write(rel, content, mode);
+      return note('updated', rel);
+    }
+    write(rel, content, mode);
+    note('created', rel);
+  };
+
+  // Marked block inside a shared file (AGENTS.md, CLAUDE.md): replaced in place, rest untouched.
+  const upsertBlock = (rel, block) => {
+    const abs = path.join(root, rel);
+    block = block.trim() + '\n';
+    if (!fs.existsSync(abs)) {
+      write(rel, block);
+      return note('created', rel);
+    }
+    const text = read(abs);
+    const s = text.indexOf(START);
+    const e = text.indexOf(END);
+    let next;
+    if (s !== -1 && e > s) {
+      next = text.slice(0, s) + block.trimEnd() + text.slice(e + END.length);
+    } else {
+      next = text.replace(/\s*$/, '') + '\n\n' + block;
+    }
+    if (next === text) return note('unchanged', rel);
+    write(rel, next);
+    note('updated', rel, s !== -1 ? 'no-fake-code section refreshed' : 'no-fake-code section appended');
+  };
+
+  const copyDir = (srcDir, destRel, writer) => {
+    for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+      const src = path.join(srcDir, entry.name);
+      const rel = `${destRel}/${entry.name}`;
+      if (entry.isDirectory()) copyDir(src, rel, writer);
+      else writer(rel, read(src));
+    }
+  };
+
+  // 1. Rules every agent reads (Antigravity, Codex, Cursor, Copilot, Claude via import).
+  upsertBlock('AGENTS.md', read(path.join(KIT, 'AGENTS.block.md')));
+
+  // 2. Checker scripts.
+  for (const name of ['check.mjs', 'claude-stop-hook.mjs', 'setup-hooks.mjs']) {
+    syncOwned(`scripts/no-fake/${name}`, read(path.join(KIT, 'scripts/no-fake', name)), 0o755);
+  }
+
+  // 3. Antigravity: skill + /build-real workflow.
+  if (!opts.noAntigravity) {
+    copyDir(path.join(KIT, 'skill'), '.agents/skills/no-fake-code', syncOwned);
+    createOnce('.agents/workflows/build-real.md', read(path.join(KIT, '.agents/workflows/build-real.md')));
+  }
+
+  // 4. Claude Code: CLAUDE.md import, skill, Stop hook.
+  if (!opts.noClaude) {
+    const claudeMd = path.join(root, 'CLAUDE.md');
+    if (fs.existsSync(claudeMd) && /^@AGENTS\.md\s*$/m.test(read(claudeMd))) {
+      note('unchanged', 'CLAUDE.md', 'already imports AGENTS.md');
+    } else {
+      upsertBlock('CLAUDE.md', `${START}\n@AGENTS.md\n${END}`);
+    }
+    copyDir(path.join(KIT, 'skill'), '.claude/skills/no-fake-code', syncOwned);
+    addClaudeStopHook(root, opts, note, write);
+  }
+
+  // 5. Git pre-commit hook.
+  if (!opts.noGitHook) {
+    createOnce('.githooks/pre-commit', read(path.join(KIT, '.githooks/pre-commit')).replace(/\r\n/g, '\n'), 0o755);
+    setHooksPath(root, opts, note);
+  }
+
+  // 6. CI.
+  if (!opts.noCi) {
+    createOnce('.github/workflows/no-fake.yml', read(path.join(KIT, '.github/workflows/no-fake.yml')));
+  }
+
+  // 7. package.json scripts and .gitignore.
+  addPackageScripts(root, opts, note, write);
+  ensureGitignore(root, note, write);
+
+  return { root, log };
+}
+
+function addClaudeStopHook(root, opts, note, write) {
+  const rel = '.claude/settings.json';
+  const abs = path.join(root, rel);
+  let settings = {};
+  if (fs.existsSync(abs)) {
+    try {
+      settings = JSON.parse(read(abs));
+    } catch {
+      return note('skipped', rel, 'not valid JSON — add the Stop hook by hand (see README)');
+    }
+  }
+  settings.hooks ??= {};
+  settings.hooks.Stop ??= [];
+  const present = JSON.stringify(settings.hooks.Stop).includes(HOOK_MARK);
+  if (present) return note('unchanged', rel);
+  settings.hooks.Stop.push({
+    hooks: [{
+      type: 'command',
+      command: `node "$CLAUDE_PROJECT_DIR/scripts/no-fake/${HOOK_MARK}"`,
+      timeout: 60,
+    }],
+  });
+  const existed = fs.existsSync(abs);
+  write(rel, JSON.stringify(settings, null, 2) + '\n');
+  note(existed ? 'updated' : 'created', rel, 'Stop hook added');
+}
+
+function setHooksPath(root, opts, note) {
+  let current = '';
+  try {
+    execFileSync('git', ['-C', root, 'rev-parse', '--git-dir'], { stdio: 'ignore' });
+  } catch {
+    return note('skipped', 'git config core.hooksPath', 'not a git repository yet — run "git init" then init again');
+  }
+  try {
+    current = execFileSync('git', ['-C', root, 'config', '--get', 'core.hooksPath'], { encoding: 'utf8' }).trim();
+  } catch {
+    current = '';
+  }
+  if (current === '.githooks') return note('unchanged', 'git config core.hooksPath');
+  if (current) {
+    return note('skipped', 'git config core.hooksPath', `already "${current}" — add "node scripts/no-fake/check.mjs --staged" to your pre-commit hook`);
+  }
+  if (!opts.dryRun) execFileSync('git', ['-C', root, 'config', 'core.hooksPath', '.githooks']);
+  note('updated', 'git config core.hooksPath', '.githooks');
+}
+
+function addPackageScripts(root, opts, note, write) {
+  const rel = 'package.json';
+  const abs = path.join(root, rel);
+  if (!fs.existsSync(abs)) return;
+  let pkg;
+  const raw = read(abs);
+  try {
+    pkg = JSON.parse(raw);
+  } catch {
+    return note('skipped', rel, 'not valid JSON');
+  }
+  pkg.scripts ??= {};
+  const added = [];
+  if (!pkg.scripts['check:fake']) {
+    pkg.scripts['check:fake'] = 'node scripts/no-fake/check.mjs';
+    added.push('check:fake');
+  }
+  if (!opts.noGitHook) {
+    const setup = 'node scripts/no-fake/setup-hooks.mjs';
+    if (!pkg.scripts.prepare) {
+      pkg.scripts.prepare = setup;
+      added.push('prepare');
+    } else if (!pkg.scripts.prepare.includes('setup-hooks.mjs')) {
+      note('skipped', 'package.json "prepare"', `already set — append " && ${setup}" so teammates get the git hook`);
+    }
+  }
+  if (!added.length) return note('unchanged', rel);
+  const indent = raw.match(/^[ \t]+(?=")/m)?.[0] ?? '  ';
+  write(rel, JSON.stringify(pkg, null, indent) + '\n');
+  note('updated', rel, `scripts: ${added.join(', ')}`);
+}
+
+function ensureGitignore(root, note, write) {
+  const rel = '.gitignore';
+  const abs = path.join(root, rel);
+  const text = fs.existsSync(abs) ? read(abs) : '';
+  const have = new Set(text.split(/\r?\n/).map((l) => l.trim()));
+  const missing = ['.env', '.env.local'].filter((l) => !have.has(l) && !have.has('.env*'));
+  if (!missing.length) return note('unchanged', rel);
+  const next = (text && !text.endsWith('\n') ? text + '\n' : text) +
+    (text ? '\n' : '') + '# secrets (no-fake-code)\n' + missing.join('\n') + '\n';
+  write(rel, next);
+  note(text ? 'updated' : 'created', rel, `ignores ${missing.join(', ')}`);
+}
+
+function printReport({ root, log }, dryRun) {
+  const icon = { created: '+', updated: '~', unchanged: '=', skipped: '!' };
+  console.log(`\nno-fake-code ${VERSION} → ${root}${dryRun ? '  (dry run, nothing written)' : ''}\n`);
+  for (const { status, file, extra } of log) {
+    console.log(`  ${icon[status]} ${status.padEnd(9)} ${file}${extra ? `  — ${extra}` : ''}`);
+  }
+  console.log(`
+Next steps:
+  1. See what is fake today:      node scripts/no-fake/check.mjs
+  2. Give your agent real infrastructure (e.g. the Supabase MCP server) and put real keys in .env
+  3. Antigravity: type  /build-real <what you want>   ·  Claude Code: just ask — the skill and Stop hook apply
+  4. Commit the new files so your whole team (and CI) uses them
+`);
+}
+
+function parseInitArgs(args) {
+  const opts = {};
+  let dir;
+  for (const a of args) {
+    if (a === '--dry-run') opts.dryRun = true;
+    else if (a === '--force') opts.force = true;
+    else if (a === '--no-antigravity') opts.noAntigravity = true;
+    else if (a === '--no-claude') opts.noClaude = true;
+    else if (a === '--no-git-hook') opts.noGitHook = true;
+    else if (a === '--no-ci') opts.noCi = true;
+    else if (a.startsWith('-')) throw new Error(`Unknown option: ${a}`);
+    else dir = a;
+  }
+  return { dir, opts };
+}
+
+export function main(argv) {
+  const [cmd, ...rest] = argv;
+  if (!cmd || cmd === 'help' || cmd === '-h' || cmd === '--help') {
+    console.log(HELP);
+    return 0;
+  }
+  if (cmd === '-v' || cmd === '--version' || cmd === 'version') {
+    console.log(VERSION);
+    return 0;
+  }
+  if (cmd === 'check') return runCheck(rest);
+  if (cmd === 'init') {
+    try {
+      const { dir, opts } = parseInitArgs(rest);
+      printReport(init(dir, opts), opts.dryRun);
+      return 0;
+    } catch (err) {
+      console.error(`no-fake-code: ${err.message}\n\n${HELP}`);
+      return 2;
+    }
+  }
+  console.error(`Unknown command: ${cmd}\n\n${HELP}`);
+  return 2;
+}
+
+const invoked = process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+if (invoked) process.exitCode = main(process.argv.slice(2));

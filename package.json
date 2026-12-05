@@ -1,0 +1,39 @@
+{
+  "name": "no-fake-code",
+  "version": "1.0.0",
+  "description": "Stop AI coding agents (Antigravity, Claude Code, Cursor, Codex) from writing fake buttons, mock data and placeholder code. Rules + skill + workflow + checker + git hook + CI.",
+  "type": "module",
+  "bin": {
+    "no-fake-code": "bin/cli.mjs"
+  },
+  "files": [
+    "bin",
+    "kit"
+  ],
+  "scripts": {
+    "test": "node --test test/check.test.mjs test/init.test.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "ai",
+    "agent",
+    "antigravity",
+    "claude-code",
+    "cursor",
+    "codex",
+    "agents-md",
+    "agent-skills",
+    "mock-data",
+    "code-quality",
+    "guardrails",
+    "vibe-coding"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DoTienSy/no-fake-code.git"
+  },
+  "homepage": "https://github.com/DoTienSy/no-fake-code#readme",
+  "license": "MIT"
+}

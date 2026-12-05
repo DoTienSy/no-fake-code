@@ -1,0 +1,7 @@
+#!/bin/sh
+# no-fake-code: block commits that contain fake buttons, mock data or placeholder code.
+node scripts/no-fake/check.mjs --staged || {
+  echo ""
+  echo "Commit blocked by no-fake-code. Fix the findings above (real code, real data)."
+  exit 1
+}
