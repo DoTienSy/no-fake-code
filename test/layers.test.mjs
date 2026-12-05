@@ -8,7 +8,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { scan, tamper, scanText } from '../kit/scripts/no-fake/check.mjs';
+import { scan, tamper, scanText, formatProblems } from '../kit/scripts/no-fake/check.mjs';
 import { init, verify } from '../bin/cli.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -135,6 +135,140 @@ test('guard hook blocks edits to the checks and hook-skipping commands', () => {
   assert.equal(run(blocked[0], { NOFAKE_UNLOCK: '1' }).status, 0, 'a human can unlock');
 });
 
+test('guard hook: rewriting a file that already has an approved ignore is allowed', () => {
+  const dir = tmp();
+  init(dir, { noGitHook: true, noCi: true });
+  fs.writeFileSync(path.join(dir, 'a.ts'), '// no-fake-ignore: approved by owner\nexport const a = 1;\n');
+  const hook = path.join(dir, 'scripts/no-fake/claude-guard-hook.mjs');
+  const run = (content) => spawnSync('node', [hook], {
+    input: JSON.stringify({ tool_name: 'Write', tool_input: { file_path: path.join(dir, 'a.ts'), content } }),
+    encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: dir },
+  }).status;
+  assert.equal(run('// no-fake-ignore: approved by owner\nexport const a = 2;\n'), 0);
+  assert.equal(run('// no-fake-ignore: approved by owner\n// no-fake-ignore: me too\n'), 2);
+});
+
+// ---- 3b. Antigravity hooks (.agents/hooks.json) ------------------------------
+
+test('Antigravity guard hook denies cheating tool calls and allows normal work', () => {
+  const dir = tmp();
+  init(dir, { noGitHook: true, noCi: true });
+  const hook = path.join(dir, 'scripts/no-fake/antigravity-guard-hook.mjs');
+  const run = (name, args, extraEnv = {}) => {
+    const r = spawnSync('node', [hook], {
+      input: JSON.stringify({ toolCall: { id: 't1', name, args }, workspacePaths: [dir], cwd: dir, hookEventName: 'PreToolUse' }),
+      encoding: 'utf8', env: { ...process.env, ...extraEnv },
+    });
+    assert.equal(r.status, 0, 'Antigravity hooks answer on stdout, never with an exit code');
+    return JSON.parse(r.stdout);
+  };
+  const denied = [
+    ['edit_file', { Path: path.join(dir, 'scripts/no-fake/check.mjs'), Target: 'a', Replacement: 'b' }],
+    ['write_file', { Path: path.join(dir, 'nofake.config.json'), Content: '{}' }],
+    ['write_file', { Path: path.join(dir, '.agents/hooks.json'), Content: '{}' }],
+    ['write_file', { Path: path.join(dir, '.agents/skills/no-fake-code/SKILL.md'), Content: 'x' }],
+    ['edit_file', { Path: path.join(dir, 'src/a.ts'), Target: 'x', Replacement: '// no-fake-ignore: ok\nx' }],
+    ['write_file', { Path: path.join(dir, 'src/b.ts'), Content: '// no-fake-ignore: ok', Append: true }],
+    ['replace_file_content', { TargetFile: path.join(dir, 'src/c.ts'), ReplacementChunks: [{ TargetContent: 'a', ReplacementContent: 'a // no-fake-ignore: x' }] }],
+    ['run_command', { CommandLine: 'git commit --no-verify -m wip' }],
+    ['run_command', { CommandLine: 'git commit -nm wip' }],
+    ['run_command', { CommandLine: 'git config core.hooksPath .nothing' }],
+    ['run_command', { CommandLine: 'rm -rf scripts/no-fake' }],
+    ['run_command', { CommandLine: 'Remove-Item -Recurse scripts\\no-fake' }],
+    ['run_command', { CommandLine: "echo '{}' > .agents/hooks.json" }],
+  ];
+  for (const [name, args] of denied) {
+    const out = run(name, args);
+    assert.equal(out.decision, 'deny', `should deny ${name} ${JSON.stringify(args)}`);
+    assert.match(out.reason, /Blocked by no-fake-code/);
+  }
+  const allowed = [
+    ['edit_file', { Path: path.join(dir, 'src/a.ts'), Target: 'a', Replacement: 'b' }],
+    ['write_file', { Path: path.join(dir, 'src/new.ts'), Content: 'export const x = 1;' }],
+    ['run_command', { CommandLine: 'npm test' }],
+    ['run_command', { CommandLine: 'node scripts/no-fake/check.mjs > report.txt' }],
+    ['read_file', { Path: path.join(dir, 'scripts/no-fake/check.mjs') }],
+  ];
+  for (const [name, args] of allowed) assert.equal(run(name, args).decision, 'allow', `should allow ${name} ${JSON.stringify(args)}`);
+  assert.equal(run(...denied[0], { NOFAKE_UNLOCK: '1' }).decision, 'allow', 'a human can unlock');
+  const bad = spawnSync('node', [hook], { input: 'not json', encoding: 'utf8' });
+  assert.equal(JSON.parse(bad.stdout).decision, 'allow', 'bad input never blocks the agent');
+});
+
+test('Antigravity Stop hook sends the agent back once when it leaves fake code', () => {
+  const r = repo();
+  init(r.dir, { noGitHook: true, noCi: true });
+  r.g('add', '-A');
+  r.g('commit', '-qm', 'kit');
+  const hook = path.join(r.dir, 'scripts/no-fake/antigravity-stop-hook.mjs');
+  const stop = (extra = {}) => JSON.parse(spawnSync('node', [hook], {
+    input: JSON.stringify({ executionNum: 0, terminationReason: 'NO_TOOL_CALL', fullyIdle: true,
+      continuationActive: false, hookEventName: 'Stop', workspacePaths: [r.dir], cwd: r.dir, ...extra }),
+    encoding: 'utf8',
+  }).stdout);
+  assert.equal(stop().decision, 'stop', 'clean project: the agent may stop');
+  r.write('src/products.ts', 'export const items = [{ id: 1, name: "Áo", price: 100 }, { id: 2, name: "Quần", price: 200 }];\n');
+  const out = stop();
+  assert.equal(out.decision, 'continue');
+  assert.match(out.reason, /hardcoded-records/);
+  assert.match(out.reason, /You are not done/);
+  assert.equal(stop({ continuationActive: true, executionNum: 1 }).decision, 'stop', 'never loops');
+  assert.equal(stop({ terminationReason: 'USER_CANCELED' }).decision, 'stop', 'a user cancel always wins');
+});
+
+test('init writes .agents/hooks.json and the editor task, merging and idempotent', () => {
+  const dir = tmp();
+  fs.mkdirSync(path.join(dir, '.agents'));
+  fs.writeFileSync(path.join(dir, '.agents/hooks.json'), JSON.stringify({ 'my-linter': { PostToolUse: [] } }));
+  fs.mkdirSync(path.join(dir, '.vscode'));
+  fs.writeFileSync(path.join(dir, '.vscode/tasks.json'), JSON.stringify({ version: '2.0.0', tasks: [{ label: 'build' }] }));
+  init(dir, { noGitHook: true, noCi: true });
+  const second = init(dir, { noGitHook: true, noCi: true }).log;
+  const hooks = JSON.parse(fs.readFileSync(path.join(dir, '.agents/hooks.json'), 'utf8'));
+  assert.deepEqual(Object.keys(hooks).sort(), ['my-linter', 'no-fake-guard', 'no-fake-stop']);
+  assert.match(hooks['no-fake-guard'].PreToolUse[0].matcher, /write_file\|edit_file\|run_command/);
+  const tasks = JSON.parse(fs.readFileSync(path.join(dir, '.vscode/tasks.json'), 'utf8')).tasks;
+  assert.deepEqual(tasks.map((t) => t.label), ['build', 'no-fake-code: watch']);
+  for (const f of ['.agents/hooks.json', '.vscode/tasks.json']) {
+    assert.equal(second.find((l) => l.file === f).status, 'unchanged', `${f} is idempotent`);
+  }
+  assert.deepEqual(verify(dir).problems, []);
+
+  // Turning the hooks off is reported by verify (and the guard hook blocks the agent from doing it).
+  hooks['no-fake-guard'].enabled = false;
+  delete hooks['no-fake-stop'];
+  fs.writeFileSync(path.join(dir, '.agents/hooks.json'), JSON.stringify(hooks));
+  const settings = path.join(dir, '.claude/settings.json');
+  fs.writeFileSync(settings, '{"hooks":{}}');
+  const p = verify(dir).problems.map((x) => x.problem).sort();
+  assert.equal(p.length, 4, JSON.stringify(p));
+
+  // Comments in tasks.json (JSONC) are left alone rather than destroyed.
+  const jsonc = tmp();
+  fs.mkdirSync(path.join(jsonc, '.vscode'));
+  fs.writeFileSync(path.join(jsonc, '.vscode/tasks.json'), '// my tasks\n{ "version": "2.0.0", "tasks": [] }\n');
+  const log = init(jsonc, { noGitHook: true, noCi: true }).log;
+  assert.equal(log.find((l) => l.file === '.vscode/tasks.json').status, 'skipped');
+  assert.match(fs.readFileSync(path.join(jsonc, '.vscode/tasks.json'), 'utf8'), /^\/\/ my tasks/);
+});
+
+test('watch output matches the editor task problem matcher', () => {
+  const dir = tmp();
+  init(dir, { noGitHook: true, noCi: true });
+  fs.mkdirSync(path.join(dir, 'src'));
+  fs.writeFileSync(path.join(dir, 'src/a.ts'), 'const mockData = [1];\nlocalStorage.setItem("db", "1");\n');
+  const matcher = JSON.parse(fs.readFileSync(path.join(dir, '.vscode/tasks.json'), 'utf8')).tasks[0].problemMatcher;
+  const text = formatProblems(scan({ root: dir }));
+  const lines = text.split('\n');
+  assert.match(lines[0], new RegExp(matcher.background.beginsPattern));
+  assert.match(lines.at(-1), new RegExp(matcher.background.endsPattern));
+  const re = new RegExp(matcher.pattern.regexp);
+  const hits = lines.map((l) => re.exec(l)).filter(Boolean)
+    .map((m) => `${m[matcher.pattern.file]}:${m[matcher.pattern.line]} ${m[matcher.pattern.severity]} ${m[matcher.pattern.code]}`);
+  assert.ok(hits.includes('src/a.ts:1 error mock-data'), hits.join('\n'));
+  assert.ok(hits.includes('src/a.ts:2 warning local-storage-db'), hits.join('\n'));
+});
+
 // ---- 4. Kit integrity -------------------------------------------------------
 
 test('verify detects modified or missing kit files', () => {
@@ -209,6 +343,29 @@ test('UI audit: real app passes, renamed-variable fake app fails', { skip: !play
     assert.ok(r.skipped.some((s) => /Xóa tất cả/.test(s.where)), 'destructive buttons skipped by default');
   } finally {
     safe.close();
+  }
+});
+
+test('UI audit logs in, tests what is behind the login, and never passes a login wall', { skip: !playwright && 'Playwright not installed', timeout: 120000 }, async () => {
+  const { audit } = await import('../kit/scripts/no-fake/audit-ui.mjs');
+  const { startAuthApp } = await import('./fixtures/ui/servers.mjs');
+  const app = await startAuthApp();
+  try {
+    const none = await audit({ url: app.url });
+    assert.equal(none.errors, 0);
+    assert.ok(none.findings.some((f) => f.rule === 'login-required'), 'warns that nothing behind the login was tested');
+
+    const ok = await audit({ url: app.url, login: '/login', loginUser: app.email, loginPassword: app.password });
+    assert.ok(ok.passed.some((p) => /logged in/.test(p.what)), JSON.stringify(ok, null, 2));
+    assert.ok(ok.passed.some((p) => /still there after reload/.test(p.what)), 'the real form behind the login is verified');
+    assert.ok(ok.findings.some((f) => f.rule === 'dead-button' && /Xuất báo cáo/.test(f.where)), 'the fake button behind the login is caught');
+    assert.ok(!ok.findings.some((f) => f.rule === 'login-required'));
+
+    const wrong = await audit({ url: app.url, login: '/login', loginUser: app.email, loginPassword: 'wrong' });
+    assert.ok(wrong.findings.some((f) => f.rule === 'login-failed'));
+    assert.ok(wrong.errors > 0);
+  } finally {
+    app.close();
   }
 });
 

@@ -14,10 +14,46 @@ const END = '<!-- no-fake-code:end -->';
 const HOOK_MARK = 'claude-stop-hook.mjs';
 const GUARD_MARK = 'claude-guard-hook.mjs';
 const PIN = /github:DoTienSy\/no-fake-code#v\d+\.\d+\.\d+/g;
-const OWNED_SCRIPTS = ['check.mjs', 'audit-ui.mjs', 'claude-stop-hook.mjs', 'claude-guard-hook.mjs', 'setup-hooks.mjs'];
+const OWNED_SCRIPTS = [
+  'check.mjs', 'guard.mjs', 'audit-ui.mjs', 'setup-hooks.mjs',
+  'claude-stop-hook.mjs', 'claude-guard-hook.mjs', 'antigravity-guard-hook.mjs', 'antigravity-stop-hook.mjs',
+];
+// Antigravity hooks (.agents/hooks.json), per antigravity.google/docs/hooks.
+const AG_HOOKS = {
+  'no-fake-guard': {
+    PreToolUse: [{
+      matcher: 'write_file|edit_file|run_command|write_to_file|replace_file_content|multi_replace_file_content',
+      hooks: [{ type: 'command', command: 'node scripts/no-fake/antigravity-guard-hook.mjs', timeout: 30 }],
+    }],
+  },
+  'no-fake-stop': {
+    Stop: [{ type: 'command', command: 'node scripts/no-fake/antigravity-stop-hook.mjs', timeout: 60 }],
+  },
+};
+// Editor task: re-checks on every save and fills the Problems panel (VS Code, Antigravity IDE, Cursor, Windsurf).
+const WATCH_TASK_LABEL = 'no-fake-code: watch';
+const WATCH_TASK = {
+  label: WATCH_TASK_LABEL,
+  type: 'shell',
+  command: 'node',
+  args: ['scripts/no-fake/check.mjs', '--watch'],
+  isBackground: true,
+  runOptions: { runOn: 'folderOpen' },
+  presentation: { reveal: 'never', panel: 'dedicated', showReuseMessage: false },
+  problemMatcher: {
+    owner: 'no-fake-code',
+    source: 'no-fake-code',
+    fileLocation: ['relative', '${workspaceFolder}'],
+    pattern: {
+      regexp: '^(.+?):(\\d+):(\\d+): (error|warning) \\[([\\w-]+)\\] (.*)$',
+      file: 1, line: 2, column: 3, severity: 4, code: 5, message: 6,
+    },
+    background: { activatesOnStart: true, beginsPattern: '^no-fake-code: scanned', endsPattern: '^no-fake-code: done' },
+  },
+};
 const CODEOWNERS_PATHS = [
   '/scripts/no-fake/', '/nofake.config.json', '/.githooks/', '/.github/workflows/no-fake.yml',
-  '/.github/CODEOWNERS', '/.claude/settings.json', '/.claude/agents/fake-hunter.md',
+  '/.github/CODEOWNERS', '/.claude/settings.json', '/.claude/agents/fake-hunter.md', '/.agents/hooks.json',
   '/.claude/skills/no-fake-code/', '/.agents/skills/no-fake-code/', '/AGENTS.md', '/CLAUDE.md',
 ];
 
@@ -35,10 +71,11 @@ init options:
   --no-claude        skip CLAUDE.md, .claude/skills and the Claude Code Stop hook
   --no-git-hook      skip the pre-commit hook
   --no-ci            skip the GitHub Actions workflow
+  --no-editor-task   skip the .vscode/tasks.json live check
   --owner @name      add a CODEOWNERS section so changes to the checks need @name's review
 
 check options:
-  --changed | --staged | --tamper <ref> | --json | --lang vi   (see: check --help)
+  --changed | --staged | --tamper <ref> | --watch | --json | --lang vi   (see: check --help)
 
 UI audit (needs Playwright), after init:
   node scripts/no-fake/audit-ui.mjs --url http://localhost:3000
@@ -128,12 +165,16 @@ export function init(target, opts = {}) {
     syncOwned(`scripts/no-fake/${name}`, read(path.join(KIT, 'scripts/no-fake', name)), 0o755);
   }
 
-  // 3. Antigravity: skill + /build-real workflow.
+  // 3. Antigravity: skill, /build-real + /fake-hunt workflows, guard + Stop hooks.
   if (!opts.noAntigravity) {
     copyDir(path.join(KIT, 'skill'), '.agents/skills/no-fake-code', syncOwned);
     createOnce('.agents/workflows/build-real.md', read(path.join(KIT, '.agents/workflows/build-real.md')));
     createOnce('.agents/workflows/fake-hunt.md', read(path.join(KIT, '.agents/workflows/fake-hunt.md')));
+    addAntigravityHooks(root, note, write);
   }
+
+  // 3b. Editor task: live Problems-panel check while any agent (or person) edits.
+  if (!opts.noEditorTask) addWatchTask(root, note, write);
 
   // 4. Claude Code: CLAUDE.md import, skill, Stop hook.
   if (!opts.noClaude) {
@@ -220,6 +261,49 @@ function addClaudeHooks(root, opts, note, write) {
   note(existed ? 'updated' : 'created', rel, `hooks added: ${added.join(', ')}`);
 }
 
+function readJsonFile(abs) {
+  if (!fs.existsSync(abs)) return {};
+  try {
+    const value = JSON.parse(read(abs));
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function addAntigravityHooks(root, note, write) {
+  const rel = '.agents/hooks.json';
+  const abs = path.join(root, rel);
+  const existed = fs.existsSync(abs);
+  const hooks = readJsonFile(abs);
+  if (!hooks) return note('skipped', rel, 'not valid JSON — add the no-fake-code hooks by hand (see README)');
+  let changed = false;
+  for (const [name, def] of Object.entries(AG_HOOKS)) {
+    if (JSON.stringify(hooks[name]) !== JSON.stringify(def)) {
+      hooks[name] = def;
+      changed = true;
+    }
+  }
+  if (!changed) return note('unchanged', rel);
+  write(rel, JSON.stringify(hooks, null, 2) + '\n');
+  note(existed ? 'updated' : 'created', rel, 'hooks: no-fake-guard (PreToolUse), no-fake-stop (Stop)');
+}
+
+function addWatchTask(root, note, write) {
+  const rel = '.vscode/tasks.json';
+  const abs = path.join(root, rel);
+  const existed = fs.existsSync(abs);
+  const tasks = readJsonFile(abs);
+  if (!tasks) return note('skipped', rel, `has comments or is not plain JSON — add the "${WATCH_TASK_LABEL}" task by hand (see README)`);
+  tasks.version ??= '2.0.0';
+  tasks.tasks ??= [];
+  if (!Array.isArray(tasks.tasks)) return note('skipped', rel, '"tasks" is not a list');
+  if (tasks.tasks.some((t) => t && t.label === WATCH_TASK_LABEL)) return note('unchanged', rel);
+  tasks.tasks.push(WATCH_TASK);
+  write(rel, JSON.stringify(tasks, null, 2) + '\n');
+  note(existed ? 'updated' : 'created', rel, `task "${WATCH_TASK_LABEL}" (runs when the folder opens)`);
+}
+
 function upsertCodeowners(root, block, note, write) {
   const rel = '.github/CODEOWNERS';
   const abs = path.join(root, rel);
@@ -265,6 +349,25 @@ export function verify(target) {
   }
   if (fs.existsSync(path.join(root, '.claude/agents/fake-hunter.md'))) {
     compare('.claude/agents/fake-hunter.md', path.join(KIT, 'claude-agents/fake-hunter.md'));
+  }
+  // Hooks must still be wired up where they were installed.
+  if (fs.existsSync(path.join(root, '.agents/skills/no-fake-code'))) {
+    const hooks = readJsonFile(path.join(root, '.agents/hooks.json'));
+    checked++;
+    for (const [name, def] of Object.entries(AG_HOOKS)) {
+      const h = hooks && hooks[name];
+      if (!h || h.enabled === false || JSON.stringify({ ...h, enabled: undefined }) !== JSON.stringify(def)) {
+        problems.push({ file: '.agents/hooks.json', problem: `hook "${name}" missing, changed or disabled` });
+      }
+    }
+  }
+  if (fs.existsSync(path.join(root, '.claude/skills/no-fake-code'))) {
+    const settings = readJsonFile(path.join(root, '.claude/settings.json'));
+    const text = JSON.stringify((settings && settings.hooks) || {});
+    checked++;
+    for (const mark of [HOOK_MARK, GUARD_MARK]) {
+      if (!text.includes(mark)) problems.push({ file: '.claude/settings.json', problem: `hook ${mark} missing` });
+    }
   }
   return { root, version: VERSION, checked, problems };
 }
@@ -330,10 +433,11 @@ function ensureGitignore(root, note, write) {
   const abs = path.join(root, rel);
   const text = fs.existsSync(abs) ? read(abs) : '';
   const have = new Set(text.split(/\r?\n/).map((l) => l.trim()));
-  const missing = ['.env', '.env.local'].filter((l) => !have.has(l) && !have.has('.env*'));
+  const missing = ['.env', '.env.local', '.auth/']
+    .filter((l) => !have.has(l) && !(l.startsWith('.env') && have.has('.env*')) && !(l === '.auth/' && have.has('.auth')));
   if (!missing.length) return note('unchanged', rel);
   const next = (text && !text.endsWith('\n') ? text + '\n' : text) +
-    (text ? '\n' : '') + '# secrets (no-fake-code)\n' + missing.join('\n') + '\n';
+    (text ? '\n' : '') + '# secrets and saved login sessions (no-fake-code)\n' + missing.join('\n') + '\n';
   write(rel, next);
   note(text ? 'updated' : 'created', rel, `ignores ${missing.join(', ')}`);
 }
@@ -352,7 +456,10 @@ Next steps:
      Claude Code: just ask — the skill, hooks and fake-hunter reviewer apply
   4. Test the running app like a user:  npm i -D playwright && npx playwright install chromium
                                         node scripts/no-fake/audit-ui.mjs --url http://localhost:3000
-  5. Commit the new files, and protect your main branch so the no-fake-code CI check must pass
+     Behind a login: set NOFAKE_LOGIN_USER / NOFAKE_LOGIN_PASSWORD (a test account) and add --login /login
+  5. Antigravity: trust this folder so .agents/hooks.json runs, and allow the "no-fake-code: watch"
+     task when the editor asks (fake code then shows up in the Problems panel as it is written)
+  6. Commit the new files, and protect your main branch so the no-fake-code CI check must pass
 `);
 }
 
@@ -367,6 +474,7 @@ function parseInitArgs(args) {
     else if (a === '--no-claude') opts.noClaude = true;
     else if (a === '--no-git-hook') opts.noGitHook = true;
     else if (a === '--no-ci') opts.noCi = true;
+    else if (a === '--no-editor-task') opts.noEditorTask = true;
     else if (a === '--owner') opts.owner = args[++i];
     else if (a.startsWith('--owner=')) opts.owner = a.slice(8);
     else if (a.startsWith('-')) throw new Error(`Unknown option: ${a}`);

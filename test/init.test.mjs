@@ -54,7 +54,7 @@ test('init keeps existing content and is idempotent', () => {
   assert.match(once, /^# My project\n\nUse pnpm\.\n\n<!-- no-fake-code:start -->/);
   const settings = JSON.parse(read(dir, '.claude/settings.json'));
   assert.deepEqual(settings.permissions.allow, ['Bash(ls)']);
-  assert.match(read(dir, '.gitignore'), /node_modules\n\n# secrets \(no-fake-code\)\n\.env\n\.env\.local\n/);
+  assert.match(read(dir, '.gitignore'), /node_modules\n\n# secrets and saved login sessions \(no-fake-code\)\n\.env\n\.env\.local\n\.auth\/\n/);
 
   const second = init(dir);
   assert.equal(read(dir, 'AGENTS.md'), once);

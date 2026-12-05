@@ -18,7 +18,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
-export const VERSION = '1.1.0';
+export const VERSION = '1.2.0';
 
 // Keys that make an object literal look like a business record (price, email…).
 const RECORD_KEYS = 'price|amount|total|subtotal|cost|fee|balance|revenue|salary|income|stock|quantity|qty|email|phone|address|rating|reviews?|sales|views|likes|followers|createdAt|created_at|updatedAt|updated_at|orderDate|avatar|imageUrl|image_url|username|fullName|full_name|firstName|first_name|lastName|last_name|customerName|sku|discount';
@@ -175,6 +175,7 @@ export const PROTECTED = [
   /^\.github\/workflows\/no-fake\.yml$/,
   /^\.github\/CODEOWNERS$/,
   /^\.claude\/settings\.json$/,
+  /^\.agents\/hooks\.json$/,
   /^\.claude\/agents\/fake-hunter\.md$/,
   /^\.(?:agents|claude)\/skills\/no-fake-code\//,
   /^\.agents\/workflows\/(?:build-real|fake-hunt)\.md$/,
@@ -552,14 +553,55 @@ export function format(result, lang = 'en') {
   return out.join('\n');
 }
 
+// One line per finding, in the "file:line:col: severity [rule] message" shape editors understand.
+// Used by --watch, so an editor task can put every finding in its Problems panel.
+export function formatProblems(result, lang = 'en') {
+  const vi = lang === 'vi';
+  const out = [`no-fake-code: scanned ${result.filesScanned} files`];
+  for (const f of result.findings.filter((x) => !x.ignored)) {
+    out.push(`${f.file}:${f.line || 1}:${f.column || 1}: ${f.severity === 'error' ? 'error' : 'warning'} [${f.rule}] ${vi ? f.vi : f.en}`);
+  }
+  const off = (result.configOverrides || []).map((o) => `${o.rule}=${o.level}`)
+    .concat((result.configExcludes || []).map((e) => `exclude ${e}`));
+  if (off.length) out.push(`nofake.config.json:1:1: warning [config-relaxed] ${off.join(', ')} — make sure a human approved this`);
+  out.push(`no-fake-code: done, ${result.errors} errors, ${result.warnings} warnings`);
+  return out.join('\n');
+}
+
+// Re-scan every few seconds and print a fresh report whenever the findings change.
+// The editor task (.vscode/tasks.json) runs this, so fake code shows up in the Problems panel
+// the moment an agent writes it — also in editors where agent hooks do not run.
+export function watch({ root = process.cwd(), mode = 'all', lang = 'en', intervalMs = 2000, onReport } = {}) {
+  let last = null;
+  const print = onReport || ((text) => console.log(text));
+  const tick = () => {
+    let result;
+    try {
+      result = scan({ root, mode });
+    } catch (err) {
+      const sig = `error:${err.message}`;
+      if (sig !== last) { last = sig; print(`no-fake-code: ${err.message}`); }
+      return;
+    }
+    const text = formatProblems(result, lang);
+    if (text === last) return;
+    last = text;
+    print(text);
+  };
+  tick();
+  const timer = setInterval(tick, intervalMs);
+  return () => clearInterval(timer);
+}
+
 const HELP = `no-fake-code check ${VERSION}
 
-Usage: node scripts/no-fake/check.mjs [dir] [--changed | --staged | --tamper <git-ref>] [--json] [--lang en|vi]
+Usage: node scripts/no-fake/check.mjs [dir] [--changed | --staged | --tamper <git-ref>] [--json] [--watch] [--lang en|vi]
 
   --changed        only files changed since the last commit, plus untracked files
   --staged         only files staged for commit (used by the pre-commit hook)
   --tamper <ref>   report protected-file changes, deleted tests and new ignore comments since <ref>
   --json           print JSON
+  --watch          keep running; print a new report whenever the findings change
   --lang vi        Vietnamese messages (or set NOFAKE_LANG=vi)
 
 Exit code: 0 = no errors, 1 = fake code found, 2 = bad usage.`;
@@ -569,6 +611,7 @@ export function run(argv) {
   let mode = 'all';
   let base;
   let json = false;
+  let watching = false;
   let lang = process.env.NOFAKE_LANG || 'en';
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -577,12 +620,18 @@ export function run(argv) {
     else if (a === '--tamper') { mode = 'tamper'; base = argv[++i]; }
     else if (a.startsWith('--tamper=')) { mode = 'tamper'; base = a.slice(9); }
     else if (a === '--json') json = true;
+    else if (a === '--watch') watching = true;
     else if (a === '--lang') lang = argv[++i];
     else if (a.startsWith('--lang=')) lang = a.slice(7);
     else if (a === '-h' || a === '--help') { console.log(HELP); return 0; }
     else if (a === '-v' || a === '--version') { console.log(VERSION); return 0; }
     else if (a.startsWith('-')) { console.error(`Unknown option: ${a}\n\n${HELP}`); return 2; }
     else root = a;
+  }
+  if (watching) {
+    if (mode === 'tamper' || mode === 'staged') { console.error('--watch works with the default mode or --changed.'); return 2; }
+    watch({ root, mode, lang, intervalMs: Number(process.env.NOFAKE_WATCH_MS) || 2000 });
+    return undefined;
   }
   let result;
   try {

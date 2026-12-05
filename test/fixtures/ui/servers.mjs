@@ -75,6 +75,63 @@ function start(html, withApi) {
   }));
 }
 
+// App behind a login: the dashboard has one real form and one fake button.
+const LOGIN = page(`<h1>Đăng nhập</h1>
+<form method="post" action="/login">
+  <input type="email" name="email" required><input type="password" name="password" required>
+  <button>Đăng nhập</button>
+</form>`, '');
+const DASHBOARD = page(`<h1>Dashboard</h1>
+<form id="note"><input name="text" required><button>Lưu ghi chú</button></form>
+<ul id="list"></ul>
+<button onclick="document.title = 'ok'">Xuất báo cáo</button>
+<a href="/logout">Đăng xuất</a>`, `
+async function load() {
+  const notes = await (await fetch('/api/notes')).json();
+  document.getElementById('list').innerHTML = notes.map((n) => '<li>' + n.text + '</li>').join('');
+}
+document.getElementById('note').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  await fetch('/api/notes', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(e.target))) });
+  load();
+});
+load();`);
+
+export function startAuthApp({ email = 'test@shop.vn', password = 'Secret#123' } = {}) {
+  const notes = [];
+  const sessions = new Set();
+  const server = http.createServer((req, res) => {
+    const sid = (/sid=(\w+)/.exec(req.headers.cookie || '') || [])[1];
+    const authed = sid && sessions.has(sid);
+    const send = (code, type, body, headers = {}) => { res.writeHead(code, { 'content-type': type, ...headers }); res.end(body); };
+    const body = () => new Promise((r) => { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => r(b)); });
+    if (req.url === '/login' && req.method === 'GET') return send(200, 'text/html; charset=utf-8', LOGIN);
+    if (req.url === '/login' && req.method === 'POST') {
+      return body().then((b) => {
+        const f = new URLSearchParams(b);
+        if (f.get('email') === email && f.get('password') === password) {
+          const id = Math.random().toString(36).slice(2);
+          sessions.add(id);
+          return send(303, 'text/plain', '', { location: '/', 'set-cookie': `sid=${id}; Path=/; HttpOnly` });
+        }
+        send(401, 'text/html; charset=utf-8', LOGIN);
+      });
+    }
+    if (req.url === '/logout') { sessions.delete(sid); return send(303, 'text/plain', '', { location: '/login' }); }
+    if (!authed) return send(303, 'text/plain', '', { location: '/login' });
+    if (req.url === '/api/notes' && req.method === 'GET') return send(200, 'application/json', JSON.stringify(notes));
+    if (req.url === '/api/notes' && req.method === 'POST') {
+      return body().then((b) => { notes.push(JSON.parse(b)); send(201, 'application/json', '{}'); });
+    }
+    if (req.url === '/') return send(200, 'text/html; charset=utf-8', DASHBOARD);
+    if (req.url === '/about') return send(200, 'text/html; charset=utf-8', ABOUT);
+    send(404, 'text/plain', 'not found');
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => {
+    resolve({ url: `http://127.0.0.1:${server.address().port}`, close: () => server.close(), email, password });
+  }));
+}
+
 export const startReal = () => start(REAL, true);
 export const startFake = () => start(FAKE, false);
 

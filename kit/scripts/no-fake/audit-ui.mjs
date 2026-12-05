@@ -11,6 +11,11 @@
 //   • buttons: clicks every action button (Save, Add, Pay, Lưu, Thêm, Thanh toán…) and checks
 //              that it sent something to a server, navigated, or opened a form
 // Run it against a development/test database: it really submits forms.
+//
+// Pages behind a login:
+//   NOFAKE_LOGIN_USER=test@shop.vn NOFAKE_LOGIN_PASSWORD=... node scripts/no-fake/audit-ui.mjs --url ... --login /login
+//   node scripts/no-fake/audit-ui.mjs --url ... --storage-state auth.json   (a saved session, for Google/2FA logins:
+//   create it once with  npx playwright codegen --save-storage=auth.json http://localhost:3000 )
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,7 +23,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 
-const ACTION = /\b(save|add|create|new|update|edit|submit|send|post|pay|checkout|order|buy|purchase|book|confirm|approve|publish|upload|import|like|follow|subscribe|register|apply|invite|delete|remove|cancel|clear|reset)\b|lưu|thêm|tạo|cập nhật|sửa|gửi|đăng(?! nhập| xuất)|thanh toán|đặt|mua|xác nhận|duyệt|tải lên|thích|theo dõi|đăng ký|xóa|xoá|hủy|huỷ/i;
+const ACTION = /\b(save|add|create|new|update|edit|submit|send|post|pay|checkout|order|buy|purchase|book|confirm|approve|publish|upload|import|export|download|share|like|follow|subscribe|register|apply|invite|delete|remove|cancel|clear|reset)\b|lưu|thêm|tạo|cập nhật|sửa|gửi|đăng(?! nhập| xuất)|thanh toán|đặt|mua|xác nhận|duyệt|tải lên|tải xuống|xuất|chia sẻ|thích|theo dõi|đăng ký|xóa|xoá|hủy|huỷ/i;
 const DESTRUCTIVE = /\b(delete|remove|cancel|clear|reset|destroy)\b|xóa|xoá|hủy|huỷ/i;
 const NEVER_CLICK = /\b(log ?out|sign ?out)\b|đăng xuất/i;
 const NOISE = /google-analytics|googletagmanager|_vercel\/(insights|speed-insights)|vitals\.vercel|sentry\.io|segment\.(io|com)|posthog|mixpanel|hotjar|plausible|clarity\.ms|doubleclick|facebook\.com\/tr|__nextjs_original-stack-frame|webpack-hmr|\/__vite|hot-update/;
@@ -46,6 +51,10 @@ const MSG = {
     en: 'A request was sent, but the submitted value is not shown after a reload. Check that it was really saved (or pass --check-page to look on the list page).',
     vi: 'Đã gửi yêu cầu nhưng tải lại trang không thấy giá trị vừa gửi. Kiểm tra xem có lưu thật không (hoặc dùng --check-page để xem ở trang danh sách).',
   },
+  'login-required': {
+    en: 'Only login forms were found, so nothing behind the login was tested. Run again with --login <path> and NOFAKE_LOGIN_USER / NOFAKE_LOGIN_PASSWORD (or --storage-state).',
+    vi: 'Chỉ thấy form đăng nhập nên chưa kiểm tra được gì phía sau. Chạy lại với --login <đường dẫn> và NOFAKE_LOGIN_USER / NOFAKE_LOGIN_PASSWORD (hoặc --storage-state).',
+  },
   'dead-button': {
     en: 'Action button did nothing: no server request, no navigation, no form opened.',
     vi: 'Nút hành động không làm gì cả: không gửi yêu cầu, không chuyển trang, không mở form.',
@@ -57,6 +66,10 @@ const MSG = {
   'page-unreachable': {
     en: 'The page could not be loaded.',
     vi: 'Không tải được trang.',
+  },
+  'login-failed': {
+    en: 'Could not log in: the login form is still shown. Check NOFAKE_LOGIN_USER / NOFAKE_LOGIN_PASSWORD and --login.',
+    vi: 'Không đăng nhập được: vẫn còn form đăng nhập. Kiểm tra NOFAKE_LOGIN_USER / NOFAKE_LOGIN_PASSWORD và --login.',
   },
   'form-invalid': {
     en: 'Could not fill the form with valid test values — test it manually.',
@@ -106,11 +119,17 @@ export async function audit(options) {
   const {
     url, pages = ['/'], crawl = true, maxPages = 10, includeDestructive = false,
     checkPage, timeout = 5000, headed = false,
+    login, storageState,
+    loginUser = process.env.NOFAKE_LOGIN_USER, loginPassword = process.env.NOFAKE_LOGIN_PASSWORD,
   } = options;
   const origin = new URL(url).origin;
   const { chromium } = loadPlaywright();
   const browser = await chromium.launch({ headless: !headed });
-  const context = await browser.newContext();
+  if (storageState && !fs.existsSync(storageState)) {
+    await browser.close();
+    throw new Error(`--storage-state file not found: ${storageState}`);
+  }
+  const context = await browser.newContext({ acceptDownloads: true, ...(storageState ? { storageState } : {}) });
   const page = await context.newPage();
   page.setDefaultTimeout(timeout);
 
@@ -118,11 +137,14 @@ export async function audit(options) {
   const passed = [];
   const skipped = [];
   let ev = null;
-  const resetEvents = () => { ev = { mutations: [], dialogs: [], errors: [], failed: [] }; };
+  const resetEvents = () => { ev = { mutations: [], reads: [], downloads: [], dialogs: [], errors: [], failed: [] }; };
   resetEvents();
   page.on('request', (r) => {
-    if (MUTATING.has(r.method()) && !NOISE.test(r.url())) ev.mutations.push(r);
+    if (NOISE.test(r.url())) return;
+    if (MUTATING.has(r.method())) ev.mutations.push(r);
+    else if (['fetch', 'xhr'].includes(r.resourceType())) ev.reads.push(r);
   });
+  page.on('download', (d) => ev.downloads.push(d.suggestedFilename()));
   page.on('requestfailed', (r) => {
     if (MUTATING.has(r.method()) && !NOISE.test(r.url())) ev.failed.push(r);
   });
@@ -241,8 +263,42 @@ export async function audit(options) {
     return add('not-persisted', where, `looked for "${token}" on ${places.join(', ')}`, 'warn');
   }
 
+  // Log in once; the browser context keeps the session cookies for every page after that.
+  if (login) {
+    if (!loginUser || !loginPassword) {
+      await browser.close();
+      throw new Error('--login needs the NOFAKE_LOGIN_USER and NOFAKE_LOGIN_PASSWORD environment variables (use a test account)');
+    }
+    await open(login);
+    const pw = page.locator('input[type=password]:visible').first();
+    if (!(await pw.count())) {
+      await browser.close();
+      throw new Error(`no password field found on ${login}`);
+    }
+    const form = page.locator('form', { has: pw }).first();
+    const scope = (await form.count()) ? form : page;
+    const user = scope.locator([
+      'input[type=email]', 'input[autocomplete=username]', 'input[autocomplete=email]',
+      'input[name*=user i]', 'input[name*=email i]', 'input[name*=login i]', 'input[name*=phone i]',
+      'input[id*=user i]', 'input[id*=email i]', 'input[type=text]', 'input[type=tel]',
+    ].map((sel) => `${sel}:visible`).join(', ')).first();
+    if (await user.count()) await user.fill(loginUser);
+    await pw.fill(loginPassword);
+    const submit = scope.locator('button[type=submit], input[type=submit], button:not([type])').first();
+    if (await submit.count()) await submit.click();
+    else await pw.press('Enter');
+    await page.waitForLoadState('load').catch(() => {});
+    await settle();
+    if (await page.locator('input[type=password]:visible').count()) {
+      add('login-failed', login, `still on ${page.url().replace(origin, '') || '/'}`);
+      await browser.close();
+      return { url, pagesVisited: [], errors: 1, warnings: 0, findings, passed, skipped };
+    }
+    passed.push({ where: login, what: `logged in, now on ${page.url().replace(origin, '') || '/'}` });
+  }
+
   const queue = [...pages];
-  const seen = new Set();
+  const seen = new Set(login ? [login] : []);
   while (queue.length && seen.size < maxPages) {
     const p = queue.shift();
     if (seen.has(p)) continue;
@@ -325,6 +381,15 @@ export async function audit(options) {
         add('save-request-failed', where, sent.map((s) => `${s.method} ${s.url} → ${s.status || 'failed'}`).join(', '));
         continue;
       }
+      if (ev.downloads.length) {
+        passed.push({ where, what: `downloads ${ev.downloads[0]}` });
+        continue;
+      }
+      if (ev.reads.length) {
+        // A read-only request (export, refresh, load more): it reached a server, so it is not dead.
+        passed.push({ where, what: `requests ${ev.reads[0].method()} ${new URL(ev.reads[0].url()).pathname} (read only)` });
+        continue;
+      }
       if (page.url() !== before) {
         const next = page.url().replace(origin, '');
         passed.push({ where, what: `navigates to ${next}` });
@@ -341,6 +406,12 @@ export async function audit(options) {
       if (ev.dialogs.length) add('fake-success-alert', where, `alert: "${ev.dialogs[0]}"`);
       else add('dead-button', where, '');
     }
+  }
+
+  // Never report "all clear" when the login wall stopped the audit from testing anything.
+  const loginWall = skipped.some((x) => /login\/sign-up form/.test(x.why));
+  if (loginWall && !options.login && !options.storageState && passed.length === 0 && findings.length === 0) {
+    add('login-required', url, `${skipped.length} login form(s) skipped`, 'warn');
   }
 
   await browser.close();
@@ -385,6 +456,9 @@ Usage: node scripts/no-fake/audit-ui.mjs --url <http://localhost:3000> [options]
   --max-pages <n>          default 10
   --check-page /products   also look here for submitted values after a reload
   --include-destructive    also click Delete/Remove/Xóa… (use a test database!)
+  --login /login           log in first with NOFAKE_LOGIN_USER / NOFAKE_LOGIN_PASSWORD (env vars, test account)
+  --storage-state <file>   start from a saved session (for Google, 2FA…):
+                           npx playwright codegen --save-storage=auth.json <url>
   --headed                 show the browser
   --json                   print JSON
   --lang vi                Vietnamese messages
@@ -406,6 +480,8 @@ export async function main(argv) {
     else if (a === '--check-page') o.checkPage = argv[++i];
     else if (a === '--include-destructive') o.includeDestructive = true;
     else if (a === '--headed') o.headed = true;
+    else if (a === '--login') o.login = argv[++i];
+    else if (a === '--storage-state') o.storageState = argv[++i];
     else if (a === '--json') json = true;
     else if (a === '--lang') lang = argv[++i];
     else if (a === '-h' || a === '--help') { console.log(HELP); return 0; }
