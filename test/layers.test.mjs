@@ -96,6 +96,15 @@ test('tamper: protected files, deleted tests and new ignores since a base ref ar
     'protected-file-changed:scripts/no-fake/check.mjs',
     'test-deleted:tests/cart.test.ts',
   ]);
+
+  // Text that merely mentions the marker where it cannot silence anything is not a new ignore:
+  // kit files (already reported as protected) and docs.
+  write('docs/howto.md', 'Add `// no-fake-ignore: reason` to silence one line.\n');
+  write('scripts/no-fake/guard.mjs', '// counts no-fake-ignore comments\n');
+  const again = tamper({ root: dir, base: 'main~1' }).findings.map((f) => `${f.rule}:${f.file}`).sort();
+  assert.ok(!again.includes('new-ignore:docs/howto.md'));
+  assert.ok(!again.includes('new-ignore:scripts/no-fake/guard.mjs'));
+  assert.ok(again.includes('protected-file-changed:scripts/no-fake/guard.mjs'));
 });
 
 // ---- 3. Claude Code guard hook (blocks cheating as it happens) -------------

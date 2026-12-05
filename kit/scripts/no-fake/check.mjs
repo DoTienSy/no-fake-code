@@ -481,7 +481,13 @@ export function tamper({ root = process.cwd(), base } = {}) {
     }
   }
 
-  // New ignore comments in committed/working changes.
+  // New ignore comments in committed/working changes — only where they can silence something:
+  // files the checker scans. Kit files are already reported above as protected-file-changed.
+  const tamperConfig = loadConfig(root);
+  // Union with the defaults: shrinking "extensions" in the config must not hide a new ignore.
+  const scannedExt = [...DEFAULT_EXTENSIONS, ...(tamperConfig.extensions || [])];
+  const canSilence = (f) => !!f && !isProtected(f) && classify(f) !== 'skip' &&
+    scannedExt.includes(path.extname(f).toLowerCase());
   const diff = git(root, ['diff', '-U0', '--relative', base]);
   let file = null;
   let lineNo = 0;
@@ -489,7 +495,7 @@ export function tamper({ root = process.cwd(), base } = {}) {
     if (l.startsWith('+++ ')) file = l.slice(4).replace(/^b\//, '');
     else if (l.startsWith('@@')) lineNo = Number((/\+(\d+)/.exec(l) || [0, 0])[1]);
     else if (l.startsWith('+')) {
-      if (/no-fake-ignore/.test(l)) {
+      if (/no-fake-ignore/.test(l) && canSilence(file)) {
         push(file, lineNo, 'new-ignore',
           'New no-fake-ignore comment. Only a human may approve silencing the checker.',
           'Thêm chú thích no-fake-ignore mới. Chỉ người mới được duyệt việc tắt kiểm tra.', l.slice(1).trim());
@@ -498,6 +504,7 @@ export function tamper({ root = process.cwd(), base } = {}) {
     }
   }
   for (const u of untracked) {
+    if (!canSilence(u.file)) continue;
     let text = '';
     try {
       text = fs.readFileSync(path.join(root, u.file), 'utf8');
