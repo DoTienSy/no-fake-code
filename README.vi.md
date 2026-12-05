@@ -125,6 +125,23 @@ CI là lớp duy nhất chạy ở nơi AI không kiểm soát được, nên h�
 
 Từ đó mọi thay đổi đi qua pull request, và không gì vào được `main` khi `no-fake` chưa xanh. Thay đổi bộ kiểm tra cần nhãn `no-fake-approved` (và cần bạn duyệt nếu dùng `--owner`).
 
+### Cài một lần cho mọi dự án (`--global`)
+
+Muốn luật có hiệu lực trong **mọi** dự án, kể cả những app chưa tạo? Cài vào thư mục người dùng một lần:
+
+```bash
+npx github:DoTienSy/no-fake-code init --global
+npx github:DoTienSy/no-fake-code verify --global     # kiểm tra lại bất cứ lúc nào
+```
+
+| Vị trí | Nội dung |
+|---|---|
+| `~/.no-fake-code/scripts/` | Một bản máy quét, kiểm tra trình duyệt và các hook |
+| `~/.claude/CLAUDE.md` · `~/.claude/skills/no-fake-code/` · `~/.claude/agents/fake-hunter.md` · `~/.claude/settings.json` | Claude Code: luật, skill, AI review, Stop hook và hook chặn cho mọi dự án |
+| `~/.gemini/GEMINI.md` · `~/.gemini/config/skills/no-fake-code/` · `~/.gemini/config/hooks.json` | Antigravity: luật, skill và hook toàn máy ([tài liệu](https://antigravity.google/docs/customization-discovery)) |
+
+Luật toàn máy yêu cầu AI **cài đủ bộ kit vào mỗi app mới nó tạo** (git hook, CI, kiểm tra trình duyệt, task của trình soạn thảo), và hỏi bạn một lần trước khi thêm vào dự án đang có. Trước khi bộ kit được cài vào dự án, hook toàn máy vẫn kiểm tra mọi dự án có git. Dự án nào đã có bộ kit riêng thì hook toàn máy tự nhường, để lỗi không bị báo hai lần. AI không sửa được bản cài toàn máy hay mục no-fake-code trong `CLAUDE.md` / `GEMINI.md`, vì hook chặn ngăn lại. Chạy lại `init --global` để nâng cấp.
+
 ### Tùy chọn
 
 ```bash
@@ -319,7 +336,7 @@ Form đăng nhập/đăng ký (có ô mật khẩu), form tìm kiếm, nút Đă
 
 **Nâng cấp thế nào?** Chạy lại `init`. File của bộ kit được cập nhật. CI sẽ báo đây là thay đổi file được bảo vệ, bạn duyệt bằng nhãn `no-fake-approved`.
 
-**Gỡ cài đặt thế nào?** Xóa `scripts/no-fake/`, `.agents/skills/no-fake-code/`, `.agents/workflows/build-real.md` và `fake-hunt.md`, `.claude/skills/no-fake-code/`, `.claude/agents/fake-hunter.md`, `.githooks/pre-commit`, `.github/workflows/no-fake.yml`, các mục `no-fake-code` trong `AGENTS.md`, `CLAUDE.md` và `.github/CODEOWNERS`, hai hook trong `.claude/settings.json`, `no-fake-guard` và `no-fake-stop` trong `.agents/hooks.json`, task `no-fake-code: watch` trong `.vscode/tasks.json`, các script `check:fake`/`audit:ui`/`prepare`, rồi chạy `git config --unset core.hooksPath`.
+**Gỡ cài đặt thế nào?** Xóa `scripts/no-fake/`, `.agents/skills/no-fake-code/`, `.agents/workflows/build-real.md` và `fake-hunt.md`, `.claude/skills/no-fake-code/`, `.claude/agents/fake-hunter.md`, `.githooks/pre-commit`, `.github/workflows/no-fake.yml`, các mục `no-fake-code` trong `AGENTS.md`, `CLAUDE.md` và `.github/CODEOWNERS`, hai hook trong `.claude/settings.json`, `no-fake-guard` và `no-fake-stop` trong `.agents/hooks.json`, task `no-fake-code: watch` trong `.vscode/tasks.json`, các script `check:fake`/`audit:ui`/`prepare`, rồi chạy `git config --unset core.hooksPath`. Với `--global`: xóa `~/.no-fake-code/`, hai thư mục skill và `~/.claude/agents/fake-hunter.md`, mục `no-fake-code` trong `~/.claude/CLAUDE.md` và `~/.gemini/GEMINI.md`, và các hook trong `~/.claude/settings.json` và `~/.gemini/config/hooks.json`.
 
 ## Đóng góp
 

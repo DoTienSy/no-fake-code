@@ -18,7 +18,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
-export const VERSION = '1.2.0';
+export const VERSION = '1.3.0';
 
 // Keys that make an object literal look like a business record (price, email…).
 const RECORD_KEYS = 'price|amount|total|subtotal|cost|fee|balance|revenue|salary|income|stock|quantity|qty|email|phone|address|rating|reviews?|sales|views|likes|followers|createdAt|created_at|updatedAt|updated_at|orderDate|avatar|imageUrl|image_url|username|fullName|full_name|firstName|first_name|lastName|last_name|customerName|sku|discount';
@@ -268,7 +268,7 @@ function git(root, args) {
   });
 }
 
-function isGitRepo(root) {
+export function isGitRepo(root) {
   try {
     return git(root, ['rev-parse', '--is-inside-work-tree']).trim() === 'true';
   } catch {

@@ -4,8 +4,8 @@
 // so the agent goes back to work instead of handing over fake code.
 // It only continues once: when continuationActive is true it lets the agent stop, so it can
 // never loop forever.
-import { scan, format } from './check.mjs';
-import { readStdinJson } from './guard.mjs';
+import { scan, format, isGitRepo } from './check.mjs';
+import { readStdinJson, projectHasOwnHook } from './guard.mjs';
 
 const stop = () => { process.stdout.write('{"decision":"stop"}\n'); process.exit(0); };
 
@@ -14,6 +14,9 @@ if (input.continuationActive) stop();
 if (['USER_CANCELED', 'ERROR'].includes(input.terminationReason)) stop();
 
 const root = (input.workspacePaths && input.workspacePaths[0]) || input.cwd || process.cwd();
+// --global: installed for every project by "init --global"; only git projects, and the
+// project's own hook wins.
+if (process.argv.includes('--global') && (!isGitRepo(root) || projectHasOwnHook(root, 'antigravity', 'stop'))) stop();
 let result;
 try {
   result = scan({ root, mode: 'changed' });

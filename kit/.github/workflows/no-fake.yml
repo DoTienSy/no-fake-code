@@ -20,21 +20,21 @@ jobs:
       # The official checker is downloaded from GitHub — not the copy in this repository —
       # so editing scripts/no-fake/ cannot switch the check off.
       - name: Check for fake code (mock data, fake buttons, placeholders, rigged tests)
-        run: npx --yes github:DoTienSy/no-fake-code#v1.2.0 check
+        run: npx --yes github:DoTienSy/no-fake-code#v1.3.0 check
 
       - name: Kit files are unmodified
-        run: npx --yes github:DoTienSy/no-fake-code#v1.2.0 verify
+        run: npx --yes github:DoTienSy/no-fake-code#v1.3.0 verify
 
       # Changes that weaken the checks need a human.
       # Pull requests: after reviewing them, a maintainer adds the label "no-fake-approved".
       - name: Changes that weaken the checks (pull request)
         if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'no-fake-approved')
-        run: npx --yes github:DoTienSy/no-fake-code#v1.2.0 check --tamper origin/${{ github.base_ref }}
+        run: npx --yes github:DoTienSy/no-fake-code#v1.3.0 check --tamper origin/${{ github.base_ref }}
 
       # Direct pushes: this run fails once so a human looks at the change. If you made or approved it, ignore it.
       - name: Changes that weaken the checks (push)
         if: github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000'
-        run: npx --yes github:DoTienSy/no-fake-code#v1.2.0 check --tamper ${{ github.event.before }}
+        run: npx --yes github:DoTienSy/no-fake-code#v1.3.0 check --tamper ${{ github.event.before }}
 
       - name: Install dependencies
         if: hashFiles('package-lock.json') != ''
